@@ -1,5 +1,7 @@
 # @troqpay/sdk
 
+> **Notice (December 2026):** This package targets TroqPay's previous API, which is retired: the Pix checkout API, `api-test.troqpay.com`, `trq_test_` keys and USDT withdrawals no longer exist. A new version for the TroqPay account on Stellar is in progress. See https://docs.troqpay.com.
+
 Official JavaScript/TypeScript SDK for the troqpay API.
 
 Use it from a backend runtime. Do not expose `trq_test_` or `trq_live_` keys in browser or mobile client code.
