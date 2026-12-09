@@ -19,6 +19,10 @@ info:
 
     An API key never moves money on its own. In production, a payout you create with the API waits with status `awaiting_approval` until the account owner approves the payment in the TroqPay app. In the sandbox, payouts complete on their own, except an amount ending in `.99`, which waits in `awaiting_approval` until you call `approveSandboxPayout`, so you can rehearse the production path.
 
+    ## Production at launch
+
+    Production opens with `getAccount`, `listBalances`, `createRecipient`, `listRecipients`, `getRecipient`, `createQuote` (payout quotes), `createPayout`, `listPayouts` and `getPayout`, and keys with the `read`, `recipients:write` and `payouts:write` scopes. Until the other operations open there, they answer 501 `not_available_yet`; all of them work in the sandbox. Until webhooks open in production, follow a payout by reading it.
+
     ## Authentication and scopes
 
     Send your key as a bearer token: `Authorization: Bearer tpk_live_...`. Each key has scopes: `read`, `recipients:write`, `deposits:write`, `payouts:write` and `webhooks:write`. Each operation lists the scope it needs. Keep keys on your server.
@@ -182,7 +186,10 @@ paths:
     get:
       operationId: listTransactions
       summary: List transactions
-      description: Returns the statement, newest first. The TroqPay fee of a movement is its own line, right after the movement, with `feeOf` pointing to it.
+      description: |
+        Returns the statement, newest first. The TroqPay fee of a movement is its own line, right after the movement, with `feeOf` pointing to it.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Transactions
       security:
@@ -226,11 +233,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /transactions/{transactionId}:
     get:
       operationId: getTransaction
       summary: Get a transaction
-      description: Returns one line of the statement.
+      description: |
+        Returns one line of the statement.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Transactions
       security:
@@ -258,11 +270,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /transactions/{transactionId}/receipt:
     get:
       operationId: getTransactionReceipt
       summary: Download a receipt
-      description: Returns the receipt of a transaction as a PDF. Available when the transaction has `receiptAvailable` set to `true`.
+      description: |
+        Returns the receipt of a transaction as a PDF. Available when the transaction has `receiptAvailable` set to `true`.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Transactions
       security:
@@ -293,11 +310,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /statements:
     get:
       operationId: getStatement
       summary: Download a statement
-      description: Returns the statement of a period as a PDF or a spreadsheet, like the export in the TroqPay app.
+      description: |
+        Returns the statement of a period as a PDF or a spreadsheet, like the export in the TroqPay app.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Statements
       security:
@@ -363,12 +385,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /receiving-details:
     get:
       operationId: listReceivingDetails
       summary: List receiving details
       description: |
         Returns one entry per currency, in the order the TroqPay app shows them under Receive. An entry with status `active` and method `account_details` has details you can share. Mexican pesos come in by deposit: create a deposit to get the CLABE and the exact amount.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Receiving details
       security:
@@ -392,6 +418,8 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /deposits:
     post:
       operationId: createDeposit
@@ -403,6 +431,8 @@ paths:
         - `spei`: pesos by SPEI, from a bank account in Mexico in the holder's name. Send that account's CLABE in `payerClabe`. The response has the CLABE, the beneficiary and the exact amount to transfer.
 
         TroqPay does not credit a payment from someone else. Send the `quoteId` of a deposit quote to keep the quoted amounts.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Deposits
       security:
@@ -490,10 +520,15 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
     get:
       operationId: listDeposits
       summary: List deposits
-      description: Returns all money coming in, newest first.
+      description: |
+        Returns all money coming in, newest first.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Deposits
       security:
@@ -534,11 +569,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /deposits/{depositId}:
     get:
       operationId: getDeposit
       summary: Get a deposit
-      description: Returns one deposit.
+      description: |
+        Returns one deposit.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Deposits
       security:
@@ -566,6 +606,8 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /quotes:
     post:
       operationId: createQuote
@@ -577,6 +619,8 @@ paths:
         - `payout`: what a recipient gets. Bank and Pix payouts are quoted by `sourceAmount`, the USDC that leaves your balance; the fee comes out of it. USDC sent to a Stellar wallet is quoted by `targetAmount`, the USDC the wallet receives; the fee is added on top.
 
         A quote is valid until `expiresAt`. TroqPay rounds a USDC amount down to the precision the payment method takes, and the quote shows the amount it used.
+
+        In production, only `payout` quotes are open at launch. A `deposit` quote answers 501 `not_available_yet` there. Both work in the sandbox.
       tags:
         - Quotes
       security:
@@ -637,6 +681,8 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /recipients:
     post:
       operationId: createRecipient
@@ -864,7 +910,10 @@ paths:
     delete:
       operationId: deleteRecipient
       summary: Delete a recipient
-      description: Removes a recipient. Payouts already created keep going.
+      description: |
+        Removes a recipient. Payouts already created keep going.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Recipients
       security:
@@ -895,6 +944,8 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /payouts:
     post:
       operationId: createPayout
@@ -1107,7 +1158,10 @@ paths:
     post:
       operationId: cancelPayout
       summary: Cancel a payout
-      description: Cancels a payout that still waits for approval. A payout already approved cannot be cancelled.
+      description: |
+        Cancels a payout that still waits for approval. A payout already approved cannot be cancelled.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Payouts
       security:
@@ -1138,11 +1192,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /webhook-endpoints:
     post:
       operationId: createWebhookEndpoint
       summary: Create a webhook endpoint
-      description: Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
+      description: |
+        Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1188,10 +1247,15 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
     get:
       operationId: listWebhookEndpoints
       summary: List webhook endpoints
-      description: Returns your webhook endpoints, without their secrets.
+      description: |
+        Returns your webhook endpoints, without their secrets.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1220,11 +1284,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /webhook-endpoints/{webhookEndpointId}:
     get:
       operationId: getWebhookEndpoint
       summary: Get a webhook endpoint
-      description: Returns one webhook endpoint, without its secret.
+      description: |
+        Returns one webhook endpoint, without its secret.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1252,10 +1321,15 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
     patch:
       operationId: updateWebhookEndpoint
       summary: Update a webhook endpoint
-      description: Changes the URL, the events, the description, or turns the endpoint on or off.
+      description: |
+        Changes the URL, the events, the description, or turns the endpoint on or off.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1293,10 +1367,15 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
     delete:
       operationId: deleteWebhookEndpoint
       summary: Delete a webhook endpoint
-      description: Removes the endpoint. TroqPay stops sending events to it.
+      description: |
+        Removes the endpoint. TroqPay stops sending events to it.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1327,11 +1406,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /webhook-endpoints/{webhookEndpointId}/rotate-secret:
     post:
       operationId: rotateWebhookEndpointSecret
       summary: Rotate the signing secret
-      description: Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
+      description: |
+        Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1359,11 +1443,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /events:
     get:
       operationId: listEvents
       summary: List events
-      description: Returns events, newest first.
+      description: |
+        Returns events, newest first.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1404,11 +1493,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /events/{eventId}:
     get:
       operationId: getEvent
       summary: Get an event
-      description: Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
+      description: |
+        Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1436,11 +1530,16 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /events/{eventId}/resend:
     post:
       operationId: resendEvent
       summary: Resend an event
-      description: Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
+      description: |
+        Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
+
+        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1479,6 +1578,8 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableInProduction"
   /sandbox/accounts:
     post:
       operationId: createSandboxAccount
@@ -2302,6 +2403,21 @@ components:
               message: The payment network did not answer. Try again later.
               requestId: req_7f3c2a1b9e8d4c6a
               retryable: true
+    NotAvailableInProduction:
+      description: The operation is not open in production yet. It works in the sandbox.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: business_error
+              code: not_available_yet
+              message: This operation is not open in production yet. It works in the sandbox.
+              requestId: req_7f3c2a1b9e8d4c6a
     WebhookAccepted:
       description: Any 2xx status, within 5 seconds, acknowledges the delivery.
     WebhookFailed:
@@ -2451,6 +2567,7 @@ components:
             - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`.
             - 429 `rate_limit_error`: `rate_limited`.
             - 500 `internal_error`: `internal_error`.
+            - 501 `business_error`: `not_available_yet` (production only, for operations that are not open yet).
             - 503 `provider_error`: `provider_unavailable`.
         message:
           type: string

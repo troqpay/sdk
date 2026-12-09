@@ -54,6 +54,8 @@ export interface paths {
         /**
          * List transactions
          * @description Returns the statement, newest first. The TroqPay fee of a movement is its own line, right after the movement, with `feeOf` pointing to it.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listTransactions"];
         put?: never;
@@ -74,6 +76,8 @@ export interface paths {
         /**
          * Get a transaction
          * @description Returns one line of the statement.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getTransaction"];
         put?: never;
@@ -94,6 +98,8 @@ export interface paths {
         /**
          * Download a receipt
          * @description Returns the receipt of a transaction as a PDF. Available when the transaction has `receiptAvailable` set to `true`.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getTransactionReceipt"];
         put?: never;
@@ -114,6 +120,8 @@ export interface paths {
         /**
          * Download a statement
          * @description Returns the statement of a period as a PDF or a spreadsheet, like the export in the TroqPay app.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getStatement"];
         put?: never;
@@ -134,6 +142,8 @@ export interface paths {
         /**
          * List receiving details
          * @description Returns one entry per currency, in the order the TroqPay app shows them under Receive. An entry with status `active` and method `account_details` has details you can share. Mexican pesos come in by deposit: create a deposit to get the CLABE and the exact amount.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listReceivingDetails"];
         put?: never;
@@ -154,6 +164,8 @@ export interface paths {
         /**
          * List deposits
          * @description Returns all money coming in, newest first.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listDeposits"];
         put?: never;
@@ -165,6 +177,8 @@ export interface paths {
          *     - `spei`: pesos by SPEI, from a bank account in Mexico in the holder's name. Send that account's CLABE in `payerClabe`. The response has the CLABE, the beneficiary and the exact amount to transfer.
          *
          *     TroqPay does not credit a payment from someone else. Send the `quoteId` of a deposit quote to keep the quoted amounts.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["createDeposit"];
         delete?: never;
@@ -183,6 +197,8 @@ export interface paths {
         /**
          * Get a deposit
          * @description Returns one deposit.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getDeposit"];
         put?: never;
@@ -210,6 +226,8 @@ export interface paths {
          *     - `payout`: what a recipient gets. Bank and Pix payouts are quoted by `sourceAmount`, the USDC that leaves your balance; the fee comes out of it. USDC sent to a Stellar wallet is quoted by `targetAmount`, the USDC the wallet receives; the fee is added on top.
          *
          *     A quote is valid until `expiresAt`. TroqPay rounds a USDC amount down to the precision the payment method takes, and the quote shows the amount it used.
+         *
+         *     In production, only `payout` quotes are open at launch. A `deposit` quote answers 501 `not_available_yet` there. Both work in the sandbox.
          */
         post: operations["createQuote"];
         delete?: never;
@@ -259,6 +277,8 @@ export interface paths {
         /**
          * Delete a recipient
          * @description Removes a recipient. Payouts already created keep going.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         delete: operations["deleteRecipient"];
         options?: never;
@@ -326,6 +346,8 @@ export interface paths {
         /**
          * Cancel a payout
          * @description Cancels a payout that still waits for approval. A payout already approved cannot be cancelled.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["cancelPayout"];
         delete?: never;
@@ -344,12 +366,16 @@ export interface paths {
         /**
          * List webhook endpoints
          * @description Returns your webhook endpoints, without their secrets.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listWebhookEndpoints"];
         put?: never;
         /**
          * Create a webhook endpoint
          * @description Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["createWebhookEndpoint"];
         delete?: never;
@@ -368,6 +394,8 @@ export interface paths {
         /**
          * Get a webhook endpoint
          * @description Returns one webhook endpoint, without its secret.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getWebhookEndpoint"];
         put?: never;
@@ -375,6 +403,8 @@ export interface paths {
         /**
          * Delete a webhook endpoint
          * @description Removes the endpoint. TroqPay stops sending events to it.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         delete: operations["deleteWebhookEndpoint"];
         options?: never;
@@ -382,6 +412,8 @@ export interface paths {
         /**
          * Update a webhook endpoint
          * @description Changes the URL, the events, the description, or turns the endpoint on or off.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         patch: operations["updateWebhookEndpoint"];
         trace?: never;
@@ -398,6 +430,8 @@ export interface paths {
         /**
          * Rotate the signing secret
          * @description Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["rotateWebhookEndpointSecret"];
         delete?: never;
@@ -416,6 +450,8 @@ export interface paths {
         /**
          * List events
          * @description Returns events, newest first.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listEvents"];
         put?: never;
@@ -436,6 +472,8 @@ export interface paths {
         /**
          * Get an event
          * @description Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getEvent"];
         put?: never;
@@ -458,6 +496,8 @@ export interface paths {
         /**
          * Resend an event
          * @description Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
+         *
+         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["resendEvent"];
         delete?: never;
@@ -914,6 +954,7 @@ export interface components {
              *     - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`.
              *     - 429 `rate_limit_error`: `rate_limited`.
              *     - 500 `internal_error`: `internal_error`.
+             *     - 501 `business_error`: `not_available_yet` (production only, for operations that are not open yet).
              *     - 503 `provider_error`: `provider_unavailable`.
              */
             code: string;
@@ -2272,6 +2313,26 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
+        /** @description The operation is not open in production yet. It works in the sandbox. */
+        NotAvailableInProduction: {
+            headers: {
+                "Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "error": {
+                 *         "type": "business_error",
+                 *         "code": "not_available_yet",
+                 *         "message": "This operation is not open in production yet. It works in the sandbox.",
+                 *         "requestId": "req_7f3c2a1b9e8d4c6a"
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description Any 2xx status, within 5 seconds, acknowledges the delivery. */
         WebhookAccepted: {
             headers: {
@@ -2421,6 +2482,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getTransaction: {
@@ -2450,6 +2512,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getTransactionReceipt: {
@@ -2480,6 +2543,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getStatement: {
@@ -2522,6 +2586,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listReceivingDetails: {
@@ -2547,6 +2612,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listDeposits: {
@@ -2586,6 +2652,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createDeposit: {
@@ -2660,6 +2727,7 @@ export interface operations {
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -2690,6 +2758,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createQuote: {
@@ -2726,6 +2795,7 @@ export interface operations {
             422: components["responses"]["UnprocessableEntity"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -2861,6 +2931,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listPayouts: {
@@ -3000,6 +3071,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listWebhookEndpoints: {
@@ -3031,6 +3103,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createWebhookEndpoint: {
@@ -3078,6 +3151,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getWebhookEndpoint: {
@@ -3107,6 +3181,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     deleteWebhookEndpoint: {
@@ -3142,6 +3217,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     updateWebhookEndpoint: {
@@ -3181,6 +3257,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     rotateWebhookEndpointSecret: {
@@ -3210,6 +3287,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listEvents: {
@@ -3249,6 +3327,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getEvent: {
@@ -3278,6 +3357,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     resendEvent: {
@@ -3320,6 +3400,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
+            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createSandboxAccount: {
