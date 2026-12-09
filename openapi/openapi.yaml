@@ -54,10 +54,10 @@ info:
     name: MIT
     url: https://opensource.org/licenses/MIT
 servers:
-  - url: https://api.troqpay.com/v1
-    description: Production. Use a `tpk_live_` key.
   - url: https://sandbox.troqpay.com/v1
     description: Sandbox on Stellar testnet. Use a `tpk_test_` key. Test money only.
+  - url: https://api.troqpay.com/v1
+    description: Production. Use a `tpk_live_` key. Not open yet.
 x-troqpay-reserved-paths:
   - /users
   - /sessions
