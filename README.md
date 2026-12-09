@@ -12,8 +12,6 @@ The contract is [`openapi/openapi.yaml`](openapi/openapi.yaml) (OpenAPI 3.1). Th
 npm install @troqpay/sdk
 ```
 
-Version 0.2.0 is not on npm yet. Until it is, `npm install @troqpay/sdk` installs 0.1.x, which targets the retired API.
-
 Node.js 20 or later, or any runtime with `fetch` and Web Crypto. The package is ESM only.
 
 ## Quickstart
