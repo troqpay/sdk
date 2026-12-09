@@ -1,7 +1,7 @@
 {
   "name": "@troqpay/sdk",
-  "version": "0.1.3",
-  "description": "Official JavaScript/TypeScript SDK for the troqpay API.",
+  "version": "0.2.0",
+  "description": "Official TypeScript SDK for the TroqPay API.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -16,8 +16,10 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
@@ -26,11 +28,14 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "lint": "tsc -p tsconfig.json --noEmit && npm run lint:openapi && npm run check:openapi-types && npm run sandbox:lint",
+    "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "lint": "tsc -p tsconfig.json && npm run lint:openapi && npm run check:openapi-types && npm run sandbox:lint",
     "lint:openapi": "REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_UPDATE_NOTICE=true redocly lint",
-    "check:openapi-types": "openapi-typescript && tsc --ignoreConfig --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext .tmp/openapi-types.d.ts",
-    "test": "vitest run --exclude \"sandbox/**\" && npm run sandbox:test",
+    "generate:types": "openapi-typescript --default-non-nullable=false",
+    "check:openapi-types": "openapi-typescript --default-non-nullable=false --check",
+    "test": "vitest run && npm run sandbox:test && npm run e2e",
+    "e2e": "npm run sandbox:deps && vitest run --config vitest.e2e.config.ts",
     "sandbox:deps": "node sandbox/scripts/ensure-deps.mjs",
     "sandbox:lint": "npm run sandbox:deps && npm --prefix sandbox run lint",
     "sandbox:test": "npm run sandbox:deps && npm --prefix sandbox test",
@@ -43,16 +48,18 @@
   },
   "keywords": [
     "troqpay",
-    "pix",
     "payments",
-    "sdk",
-    "ai",
-    "agents"
+    "usdc",
+    "stellar",
+    "pix",
+    "spei",
+    "sdk"
   ],
   "author": "troqpay",
   "license": "MIT",
   "devDependencies": {
     "@redocly/cli": "^2.88.0",
+    "@types/node": "^22.20.7",
     "openapi-typescript": "^7.13.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"

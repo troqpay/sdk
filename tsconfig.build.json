@@ -1,0 +1,15 @@
+{
+  // The published build: src/ only, without Node.js types, so the SDK stays
+  // portable to browsers and other runtimes that have fetch and Web Crypto.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "types": [],
+    "rootDir": "src",
+    "outDir": "dist",
+    "declaration": true,
+    "declarationMap": true,
+    "sourceMap": true
+  },
+  "include": ["src/**/*.ts"]
+}

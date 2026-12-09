@@ -1,291 +1,152 @@
-import { TroqpayAPIError, TroqpayConfigurationError } from "./errors.js";
-import type {
-  Balance,
-  Checkout,
-  CreateCheckoutParams,
-  CreateWithdrawalParams,
-  FetchLike,
-  Health,
-  RequestOptions,
-  TroqpayClientOptions,
-  TroqpayErrorResponse,
-  Withdrawal,
-} from "./types.js";
+import { isBrowserLike, keyMode, resolveBaseUrl } from "./core/environment.js";
+import {
+  checkMaxRetries,
+  checkTimeoutMs,
+  HttpClient,
+  type FetchLike,
+  type RequestOptions,
+} from "./core/http.js";
+import { TroqPayConfigurationError } from "./errors.js";
+import { AccountResource, BalancesResource, ReceivingDetailsResource } from "./resources/account.js";
+import { DepositsResource } from "./resources/deposits.js";
+import { EventsResource } from "./resources/events.js";
+import { PayoutsResource } from "./resources/payouts.js";
+import { QuotesResource } from "./resources/quotes.js";
+import { RecipientsResource } from "./resources/recipients.js";
+import { createSandboxAccount, SandboxResource } from "./resources/sandbox.js";
+import { StatementsResource, TransactionsResource } from "./resources/transactions.js";
+import { WebhookEndpointsResource } from "./resources/webhook-endpoints.js";
+import type { SandboxAccountCreate, SandboxAccountCreated } from "./types.js";
+import { Webhooks } from "./webhooks.js";
 
-const TEST_BASE_URL = "https://api-test.troqpay.com";
-const LIVE_BASE_URL = "https://api.troqpay.com";
 const DEFAULT_TIMEOUT_MS = 30_000;
-const CLIENT_HEADER = "troqpay-js/0.1.3";
+const DEFAULT_MAX_RETRIES = 2;
 
-type ApiRequestOptions = RequestOptions & {
-  method: "GET" | "POST";
-  path: string;
-  body?: unknown;
-};
-
-function normalizeBaseUrl(baseUrl: string): string {
-  const trimmedBaseUrl = baseUrl.trim();
-  let url: URL;
-
-  try {
-    url = new URL(trimmedBaseUrl);
-  } catch {
-    throw new TroqpayConfigurationError("`baseUrl` must be a valid URL.");
-  }
-
-  const isLocalhost = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
-
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocalhost)) {
-    throw new TroqpayConfigurationError(
-      "`baseUrl` must use https unless it points to localhost."
-    );
-  }
-
-  url.hash = "";
-  url.search = "";
-  url.pathname = url.pathname.replace(/\/+$/, "");
-
-  return url.toString().replace(/\/$/, "");
+export interface TroqPayOptions {
+  /** Your API key: tpk_test_... for the sandbox, tpk_live_... for production. */
+  apiKey: string;
+  /**
+   * Another API root, like the offline sandbox at http://localhost:8787 (with
+   * or without /v1). Without it, the key picks the API; a test key also reads
+   * TROQPAY_BASE_URL from the environment.
+   */
+  baseUrl?: string;
+  /** Milliseconds to wait for each attempt. Default 30000. */
+  timeoutMs?: number;
+  /** Retries after a network error, a timeout, a 429 or a 5xx. Default 2. */
+  maxRetries?: number;
+  /** A fetch implementation. Default: the global fetch. */
+  fetch?: FetchLike;
 }
 
-function inferBaseUrl(apiKey: string): string {
-  if (apiKey.startsWith("trq_test_")) {
-    return TEST_BASE_URL;
-  }
-
-  if (apiKey.startsWith("trq_live_")) {
-    return LIVE_BASE_URL;
-  }
-
-  throw new TroqpayConfigurationError(
-    "Cannot infer `baseUrl` from the API key prefix. Pass `baseUrl` explicitly."
-  );
+/** Options for `TroqPay.createSandboxAccount`. */
+export interface SandboxAccountOptions extends RequestOptions {
+  /** Another sandbox, like the offline one at http://localhost:8787. Default: TROQPAY_BASE_URL, then the sandbox. */
+  baseUrl?: string;
+  /** A fetch implementation. Default: the global fetch. */
+  fetch?: FetchLike;
 }
 
-function getFetch(fetchImpl?: FetchLike): FetchLike {
-  if (fetchImpl) {
-    return fetchImpl;
+function resolveFetch(fetchOption: FetchLike | undefined): FetchLike {
+  if (fetchOption !== undefined) {
+    if (typeof fetchOption !== "function") throw new TroqPayConfigurationError("`fetch` must be a function.");
+    return fetchOption;
   }
-
   if (typeof globalThis.fetch !== "function") {
-    throw new TroqpayConfigurationError(
-      "No fetch implementation found. Use Node.js 20+ or pass `fetch` in the client options."
-    );
+    throw new TroqPayConfigurationError("No fetch found. Use Node.js 20 or later, or pass `fetch` in the options.");
   }
-
-  return globalThis.fetch.bind(globalThis);
+  return (url, init) => globalThis.fetch(url, init);
 }
 
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-
-  if (!text) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(text);
-  } catch {
-    return text;
-  }
-}
-
-function createTimeoutSignal(
-  timeoutMs: number,
-  signal?: AbortSignal
-): { signal: AbortSignal; dispose: () => void } {
-  const controller = new AbortController();
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-
-  const abort = () => controller.abort(signal?.reason);
-
-  if (signal?.aborted) {
-    abort();
-  } else {
-    signal?.addEventListener("abort", abort, { once: true });
-    timeout = setTimeout(() => controller.abort(), timeoutMs);
-  }
-
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      signal?.removeEventListener("abort", abort);
-    },
-  };
-}
-
-function normalizeTimeoutMs(timeoutMs?: number): number {
-  if (timeoutMs === undefined) {
-    return DEFAULT_TIMEOUT_MS;
-  }
-
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new TroqpayConfigurationError("`timeoutMs` must be a positive number.");
-  }
-
-  return timeoutMs;
-}
-
-export class Troqpay {
-  readonly checkouts: {
-    create: (
-      params: CreateCheckoutParams,
-      options?: RequestOptions
-    ) => Promise<Checkout>;
-    retrieve: (checkoutId: string, options?: RequestOptions) => Promise<Checkout>;
-  };
-
-  readonly balance: {
-    retrieve: (options?: RequestOptions) => Promise<Balance>;
-  };
-
-  readonly health: {
-    retrieve: (options?: RequestOptions) => Promise<Health>;
-  };
-
-  readonly withdrawals: {
-    create: (
-      params: CreateWithdrawalParams,
-      options: RequestOptions & { idempotencyKey: string }
-    ) => Promise<Withdrawal>;
-    retrieve: (
-      withdrawalId: string,
-      options?: RequestOptions
-    ) => Promise<Withdrawal>;
-  };
-
-  private readonly apiKey: string;
-  private readonly baseUrl: string;
-  private readonly timeoutMs: number;
-  private readonly fetchImpl: FetchLike;
-
-  constructor(options: TroqpayClientOptions) {
-    const apiKey = options.apiKey?.trim();
-
-    if (!apiKey) {
-      throw new TroqpayConfigurationError("`apiKey` is required.");
-    }
-
-    this.apiKey = apiKey;
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? inferBaseUrl(apiKey));
-    this.timeoutMs = normalizeTimeoutMs(options.timeoutMs);
-    this.fetchImpl = getFetch(options.fetch);
-
-    this.checkouts = {
-      create: (params, requestOptions) =>
-        this.request<Checkout>({
-          method: "POST",
-          path: "/v1/checkouts",
-          body: params,
-          ...requestOptions,
-        }),
-      retrieve: (checkoutId, requestOptions) =>
-        this.request<Checkout>({
-          method: "GET",
-          path: `/v1/checkouts/${encodeURIComponent(checkoutId)}`,
-          ...requestOptions,
-        }),
-    };
-
-    this.balance = {
-      retrieve: (requestOptions) =>
-        this.request<Balance>({
-          method: "GET",
-          path: "/v1/balance",
-          ...requestOptions,
-        }),
-    };
-
-    this.health = {
-      retrieve: (requestOptions) =>
-        this.request<Health>({
-          method: "GET",
-          path: "/health",
-          ...requestOptions,
-        }),
-    };
-
-    this.withdrawals = {
-      create: (params, requestOptions) => {
-        if (!requestOptions?.idempotencyKey?.trim()) {
-          throw new TroqpayConfigurationError(
-            "`idempotencyKey` is required when creating withdrawals."
-          );
-        }
-
-        return this.request<Withdrawal>({
-          method: "POST",
-          path: "/v1/withdrawals",
-          body: params,
-          ...requestOptions,
-        });
-      },
-      retrieve: (withdrawalId, requestOptions) =>
-        this.request<Withdrawal>({
-          method: "GET",
-          path: `/v1/withdrawals/${encodeURIComponent(withdrawalId)}`,
-          ...requestOptions,
-        }),
-    };
-  }
-
-  private async request<T>(options: ApiRequestOptions): Promise<T> {
-    const headers = new Headers({
-      Authorization: `Bearer ${this.apiKey}`,
-      Accept: "application/json",
-      "X-Troqpay-Client": CLIENT_HEADER,
+/**
+ * The TroqPay API client.
+ *
+ * ```ts
+ * const troqpay = new TroqPay({ apiKey: process.env.TROQPAY_API_KEY! });
+ * const { data } = await troqpay.balances.list();
+ * ```
+ *
+ * The key prefix picks the API: tpk_test_ goes to the sandbox on Stellar
+ * testnet, tpk_live_ to production. In a browser, only test keys work.
+ */
+export class TroqPay {
+  /** Creates an approved sandbox account without an API key, and returns the account with its first key. */
+  static createSandboxAccount(
+    params: SandboxAccountCreate,
+    options: SandboxAccountOptions = {},
+  ): Promise<SandboxAccountCreated> {
+    const { baseUrl, fetch, ...requestOptions } = options;
+    const http = new HttpClient({
+      apiKey: null,
+      baseUrl: resolveBaseUrl(baseUrl, "test"),
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      maxRetries: DEFAULT_MAX_RETRIES,
+      fetch: resolveFetch(fetch),
     });
+    return createSandboxAccount(http, params, requestOptions);
+  }
 
-    if (options.body !== undefined) {
-      headers.set("Content-Type", "application/json");
+  /** The API root this client calls, ending in /v1. */
+  readonly baseUrl: string;
+  /** True with a live key (production), false with a test key (sandbox). */
+  readonly livemode: boolean;
+
+  readonly account: AccountResource;
+  readonly balances: BalancesResource;
+  readonly transactions: TransactionsResource;
+  readonly statements: StatementsResource;
+  readonly receivingDetails: ReceivingDetailsResource;
+  readonly deposits: DepositsResource;
+  readonly quotes: QuotesResource;
+  readonly recipients: RecipientsResource;
+  readonly payouts: PayoutsResource;
+  readonly webhookEndpoints: WebhookEndpointsResource;
+  readonly events: EventsResource;
+  readonly sandbox: SandboxResource;
+  readonly webhooks: Webhooks;
+
+  constructor(options: TroqPayOptions) {
+    if (typeof options !== "object" || options === null) {
+      throw new TroqPayConfigurationError("Pass the options, like new TroqPay({ apiKey }).");
+    }
+    const apiKey = typeof options.apiKey === "string" ? options.apiKey.trim() : "";
+    if (!apiKey) {
+      throw new TroqPayConfigurationError(
+        "`apiKey` is required. To get a sandbox key, call TroqPay.createSandboxAccount({ email }).",
+      );
+    }
+    if (!/^[\x21-\x7e]+$/u.test(apiKey)) {
+      throw new TroqPayConfigurationError("`apiKey` contains characters an API key does not have.");
+    }
+    const mode = keyMode(apiKey);
+    if (mode === "live" && isBrowserLike()) {
+      throw new TroqPayConfigurationError(
+        "Live keys (tpk_live_) must stay on your server. In a browser, use a tpk_test_ key.",
+      );
     }
 
-    const idempotencyKey = options.idempotencyKey?.trim();
+    const http = new HttpClient({
+      apiKey,
+      baseUrl: resolveBaseUrl(options.baseUrl, mode),
+      timeoutMs: options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : checkTimeoutMs(options.timeoutMs),
+      maxRetries: options.maxRetries === undefined ? DEFAULT_MAX_RETRIES : checkMaxRetries(options.maxRetries),
+      fetch: resolveFetch(options.fetch),
+    });
+    this.baseUrl = http.baseUrl;
+    this.livemode = mode === "live";
 
-    if (idempotencyKey) {
-      headers.set("Idempotency-Key", idempotencyKey);
-    }
-
-    const requestId = options.requestId?.trim();
-
-    if (requestId) {
-      headers.set("Request-Id", requestId);
-    }
-
-    const timeout = createTimeoutSignal(this.timeoutMs, options.signal);
-
-    try {
-      const response = await this.fetchImpl(`${this.baseUrl}${options.path}`, {
-        method: options.method,
-        headers,
-        body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        signal: timeout.signal,
-      });
-      const responseBody = await parseResponseBody(response);
-
-      if (!response.ok) {
-        const errorResponse = responseBody as TroqpayErrorResponse;
-        const requestId =
-          response.headers.get("Request-Id") ??
-          response.headers.get("X-Request-Id") ??
-          null;
-
-        throw new TroqpayAPIError({
-          status: response.status,
-          requestId,
-          error: errorResponse.error,
-          responseBody,
-        });
-      }
-
-      return responseBody as T;
-    } finally {
-      timeout.dispose();
-    }
+    this.account = new AccountResource(http);
+    this.balances = new BalancesResource(http);
+    this.transactions = new TransactionsResource(http);
+    this.statements = new StatementsResource(http);
+    this.receivingDetails = new ReceivingDetailsResource(http);
+    this.deposits = new DepositsResource(http);
+    this.quotes = new QuotesResource(http);
+    this.recipients = new RecipientsResource(http);
+    this.payouts = new PayoutsResource(http);
+    this.webhookEndpoints = new WebhookEndpointsResource(http);
+    this.events = new EventsResource(http);
+    this.sandbox = new SandboxResource(http, mode);
+    this.webhooks = new Webhooks();
   }
 }
-
-export { Troqpay as TroqpayClient };
