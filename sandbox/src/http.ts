@@ -1,0 +1,225 @@
+/** Request plumbing shared by every route: auth, scopes, limits, idempotency, bodies. */
+import type { Context, MiddlewareHandler } from "hono";
+import type { z } from "zod";
+
+import type { AccountRow } from "./domain/model";
+import type { Env } from "./env";
+import { ApiError, conflict, forbidden, invalid, rateLimited, unauthorized } from "./lib/errors";
+import { Db } from "./lib/db";
+import { sha256Hex } from "./lib/util";
+
+export type Scope =
+  | "read"
+  | "recipients:write"
+  | "deposits:write"
+  | "payouts:write"
+  | "webhooks:write"
+  | "collections:write"
+  | "earnings:write";
+
+export const ALL_SCOPES: Scope[] = [
+  "read",
+  "recipients:write",
+  "deposits:write",
+  "payouts:write",
+  "webhooks:write",
+  "collections:write",
+  "earnings:write",
+];
+
+export type AppEnv = {
+  Bindings: Env;
+  Variables: {
+    requestId: string;
+    now: number;
+    db: Db;
+    account: AccountRow;
+    scopes: string[];
+    rawBody: string;
+  };
+};
+
+export type Ctx = Context<AppEnv>;
+
+/** Approximate per-key and per-IP counters, per isolate (like the Workers rate limiter). */
+const windows = new Map<string, { start: number; count: number }>();
+
+export function checkRate(key: string, limit: number, windowMs: number, now: number): void {
+  const current = windows.get(key);
+  if (!current || now - current.start >= windowMs) {
+    windows.set(key, { start: now, count: 1 });
+    if (windows.size > 10_000) windows.clear();
+    return;
+  }
+  current.count += 1;
+  if (current.count > limit) {
+    throw rateLimited(Math.max(1, Math.ceil((current.start + windowMs - now) / 1000)));
+  }
+}
+
+const KEY_PATTERN = /^tpk_test_[A-Za-z0-9]{40}$/u;
+
+/** Bearer key, scope and rate limit. */
+export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const header = c.req.header("authorization") ?? "";
+    const [scheme, token, ...rest] = header.trim().split(/\s+/u);
+    if (scheme !== "Bearer" || !token || rest.length > 0) {
+      throw unauthorized("missing_api_key", "Send your API key as a bearer token.");
+    }
+    if (token.startsWith("tpk_live_")) {
+      throw unauthorized("invalid_api_key", "This is the sandbox. Use a tpk_test_ key, or call https://api.troqpay.com/v1.");
+    }
+    if (!KEY_PATTERN.test(token)) throw unauthorized("invalid_api_key", "The API key is not valid.");
+    const db = c.get("db");
+    const row = await db.first<AccountRow & { scopes: string; revoked_at: number | null }>(
+      `SELECT a.*, k.scopes, k.revoked_at FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.secret_hash = ?`,
+      await sha256Hex(token),
+    );
+    if (!row || row.revoked_at !== null) throw unauthorized("invalid_api_key", "The API key is not valid.");
+    const scopes = JSON.parse(row.scopes) as string[];
+    checkRate(`key:${token.slice(-12)}`, 100, 10_000, c.get("now"));
+    if (!scopes.includes(scope)) {
+      throw forbidden("missing_scope", `This API key does not have the ${scope} scope.`);
+    }
+    if (scope !== "read" && row.status !== "active") {
+      throw forbidden("account_restricted", "This account cannot move money now.");
+    }
+    if (row.first_call_at === null) {
+      await db.run("UPDATE accounts SET first_call_at = ? WHERE id = ? AND first_call_at IS NULL", c.get("now"), row.id);
+    }
+    c.set("account", row);
+    c.set("scopes", scopes);
+    await next();
+  };
+}
+
+/**
+ * Idempotency-Key: the same key and body returns the first response, with
+ * Idempotent-Replayed: true; the same key with another body is a 409. Kept
+ * for 24 hours.
+ */
+export function idempotent(required: boolean): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    const key = c.req.header("idempotency-key")?.trim();
+    const raw = await c.req.text();
+    c.set("rawBody", raw);
+    if (!key) {
+      if (required) {
+        throw invalid("idempotency_key_required", "Send an Idempotency-Key header to create a payout.", [
+          { field: "Idempotency-Key", code: "required", message: "This header is required." },
+        ]);
+      }
+      await next();
+      return;
+    }
+    if (key.length > 200) {
+      throw invalid("invalid_request", "The request has invalid fields.", [
+        { field: "Idempotency-Key", code: "too_long", message: "Use at most 200 characters." },
+      ]);
+    }
+    const db = c.get("db");
+    const account = c.get("account");
+    const now = c.get("now");
+    const hash = await sha256Hex(`${c.req.method} ${new URL(c.req.url).pathname}\n${raw}`);
+    await db.run("DELETE FROM idempotency WHERE account_id = ? AND key = ? AND created_at < ?", account.id, key, now - 86_400_000);
+    const inserted = await db.run(
+      `INSERT OR IGNORE INTO idempotency (account_id, key, request_hash, status, created_at) VALUES (?, ?, ?, 'in_progress', ?)`,
+      account.id,
+      key,
+      hash,
+      now,
+    );
+    if (inserted.meta.changes === 0) {
+      const stored = await db.first<{ request_hash: string; status: string; response_status: number; response_body: string }>(
+        "SELECT request_hash, status, response_status, response_body FROM idempotency WHERE account_id = ? AND key = ?",
+        account.id,
+        key,
+      );
+      if (!stored || stored.request_hash !== hash) {
+        throw conflict("idempotency_key_reused", "This Idempotency-Key was used with a different request.");
+      }
+      if (stored.status !== "completed") {
+        throw conflict("idempotency_in_progress", "A request with this Idempotency-Key is still running.");
+      }
+      c.header("Idempotent-Replayed", "true");
+      c.header("content-type", "application/json");
+      return c.body(stored.response_body, stored.response_status as 200);
+    }
+    await next();
+    const response = c.res;
+    if (response.status >= 500) {
+      await db.run("DELETE FROM idempotency WHERE account_id = ? AND key = ?", account.id, key);
+      return;
+    }
+    await db.run(
+      "UPDATE idempotency SET status = 'completed', response_status = ?, response_body = ? WHERE account_id = ? AND key = ?",
+      response.status,
+      await response.clone().text(),
+      account.id,
+      key,
+    );
+  };
+}
+
+/** Parses and validates a JSON body; zod problems become `details`. */
+export async function readBody<T extends z.ZodType>(c: Ctx, schema: T, options: { optional?: boolean } = {}): Promise<z.infer<T>> {
+  let raw = c.get("rawBody");
+  if (raw === undefined) {
+    raw = await c.req.text();
+    c.set("rawBody", raw);
+  }
+  let value: unknown = undefined;
+  if (raw.trim() === "") {
+    if (!options.optional) throw invalid("invalid_request", "Send a JSON body.");
+    value = {};
+  } else {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      throw invalid("invalid_json", "The body is not valid JSON.");
+    }
+  }
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw invalid(
+      "invalid_request",
+      "The request has invalid fields.",
+      parsed.error.issues.map((issue) => ({
+        field: issue.path.map(String).join("."),
+        code: issue.code,
+        message: issue.message,
+      })),
+    );
+  }
+  return parsed.data;
+}
+
+export function parseQuery<T extends z.ZodType>(c: Ctx, schema: T): z.infer<T> {
+  const parsed = schema.safeParse(c.req.query());
+  if (!parsed.success) {
+    throw invalid(
+      "invalid_request",
+      "The query has invalid parameters.",
+      parsed.error.issues.map((issue) => ({ field: issue.path.map(String).join("."), code: issue.code, message: issue.message })),
+    );
+  }
+  return parsed.data;
+}
+
+/** Wakes the clock so a simulated payment moves on time (no-op in tests). */
+export function wakeClock(c: Ctx, at: number): void {
+  const env = c.env;
+  if (env.CLOCK_MODE === "manual") return;
+  const stub = env.CLOCK.get(env.CLOCK.idFromName("clock")) as unknown as { poke(at: number): Promise<void> };
+  c.executionCtx.waitUntil(
+    stub.poke(at).catch((error: unknown) => {
+      console.error("[clock] poke failed", error);
+    }),
+  );
+}
+
+export function errorResponse(c: Ctx, error: ApiError): Response {
+  if (error.extra.retryAfterSeconds !== undefined) c.header("Retry-After", String(error.extra.retryAfterSeconds));
+  return c.json(error.body(c.get("requestId")), error.status as 400);
+}

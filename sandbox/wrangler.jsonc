@@ -1,0 +1,67 @@
+// TroqPay API sandbox on Stellar testnet. Deploying is a separate step:
+// replace the placeholder ids, set the secrets, then `wrangler deploy`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "troqpay-sandbox",
+  "main": "src/index.ts",
+  // Not later than the runtime of the pinned test tooling (miniflare 5.20260815).
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  // At deploy: "routes": [{ "pattern": "sandbox.troqpay.com", "custom_domain": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "troqpay-sandbox",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "CLOCK", "class_name": "Clock" }]
+  },
+  // The Clock is a SQLite-backed Durable Object.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Clock"] }],
+  // Watchdog: wakes the clock every minute and reads outside USDC on testnet.
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": {
+    "STELLAR_MODE": "testnet",
+    "SIMULATION_DELAY_SECONDS": "10",
+    "REVIEW_DELAY_SECONDS": "60",
+    "RPC_URL": "https://soroban-testnet.stellar.org",
+    "FRIENDBOT_URL": "https://friendbot.stellar.org",
+    "PUBLIC_BASE_URL": "https://sandbox.troqpay.com",
+    "WALLET_BATCH_SIZE": "4",
+    "POOL_TARGET": "50",
+    "D1_QUERY_BUDGET": "45"
+  },
+  // Secrets, never in this file: ISSUER_SECRET (testnet issuer), WALLET_KEY
+  // (32 bytes, base64, encrypts wallet keys), ADMIN_TOKEN (operator routes).
+  "env": {
+    // Plan B without internet: `npm run offline` (simulated chain, local D1).
+    "offline": {
+      "name": "troqpay-sandbox-offline",
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "troqpay-sandbox-offline",
+          "database_id": "offline-local",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [{ "name": "CLOCK", "class_name": "Clock" }]
+      },
+      "triggers": { "crons": [] },
+      "vars": {
+        "STELLAR_MODE": "offline",
+        "SIMULATION_DELAY_SECONDS": "10",
+        "REVIEW_DELAY_SECONDS": "60",
+        "PUBLIC_BASE_URL": "http://localhost:8787",
+        "WALLET_BATCH_SIZE": "4",
+        "POOL_TARGET": "0",
+        "D1_QUERY_BUDGET": "45"
+      }
+    }
+  }
+}

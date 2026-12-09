@@ -27,10 +27,15 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "lint": "tsc -p tsconfig.json --noEmit && npm run lint:openapi && npm run check:openapi-types",
+    "lint": "tsc -p tsconfig.json --noEmit && npm run lint:openapi && npm run check:openapi-types && npm run sandbox:lint",
     "lint:openapi": "REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_UPDATE_NOTICE=true redocly lint",
     "check:openapi-types": "openapi-typescript && tsc --ignoreConfig --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext .tmp/openapi-types.d.ts",
-    "test": "vitest run",
+    "test": "vitest run --exclude \"sandbox/**\" && npm run sandbox:test",
+    "sandbox:deps": "node sandbox/scripts/ensure-deps.mjs",
+    "sandbox:lint": "npm run sandbox:deps && npm --prefix sandbox run lint",
+    "sandbox:test": "npm run sandbox:deps && npm --prefix sandbox test",
+    "sandbox:offline": "npm run sandbox:deps && npm --prefix sandbox run offline",
+    "sandbox:bench": "npm run sandbox:deps && npm --prefix sandbox run bench",
     "prepublishOnly": "npm run lint && npm run test && npm run build"
   },
   "publishConfig": {

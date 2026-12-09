@@ -1,0 +1,35 @@
+{
+  "name": "@troqpay/sandbox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TroqPay API sandbox on Stellar testnet (Cloudflare Workers, D1 and a Durable Object). Tests run on Node 20.19+; wrangler (offline mode, deploy) needs Node 22.",
+  "type": "module",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@stellar/stellar-base": "^15.0.0",
+    "hono": "^4.13.24",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cfworker/json-schema": "^4.1.8",
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "@vitest/runner": "^4.1.6",
+    "@vitest/snapshot": "^4.1.6",
+    "js-yaml": "^4.1.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.6",
+    "wrangler": "^4.124.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "offline": "wrangler d1 migrations apply DB --local --env offline && wrangler dev --env offline --ip 0.0.0.0 --port 8787",
+    "openapi:json": "node scripts/openapi-json.mjs",
+    "typecheck": "node scripts/openapi-json.mjs && tsc -p tsconfig.json",
+    "lint": "npm run typecheck",
+    "test": "node scripts/openapi-json.mjs && vitest run",
+    "bench": "node scripts/bench-stellar.mjs"
+  }
+}
