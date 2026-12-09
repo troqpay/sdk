@@ -399,26 +399,6 @@ const tests: Record<string, () => Promise<void>> = {
   },
 };
 
-const LATER: Array<[string, string]> = [
-  ["createCollection", "/collections"],
-  ["listCollections", "/collections"],
-  ["getCollection", "/collections/col_0000000000000000"],
-  ["cancelCollection", "/collections/col_0000000000000000/cancel"],
-  ["getEarnings", "/earnings"],
-  ["enableEarnings", "/earnings/enable"],
-  ["disableEarnings", "/earnings/disable"],
-];
-
-for (const [operationId, path] of LATER) {
-  tests[operationId] = async () => {
-    const { key } = await newAccount();
-    const body = operationId === "createCollection" ? { method: "pix", amount: "10.00", currency: "BRL" } : undefined;
-    const response = await op(operationId, path, { key, ...(body ? { body } : {}) });
-    expect(response.status).toBe(501);
-    expect((response.json.error as Json).code).toBe("not_available_yet");
-  };
-}
-
 describe("contract: one test per operation", () => {
   for (const [operationId, run] of Object.entries(tests)) it(operationId, run, 20_000);
 
@@ -428,6 +408,20 @@ describe("contract: one test per operation", () => {
     const missing = inContract.filter((operationId) => !(operationId in tests));
     expect(missing, "operations without a test").toEqual([]);
     expect(Object.keys(tests).filter((operationId) => !inContract.includes(operationId)), "tests without an operation").toEqual([]);
-    expect(inContract.length).toBe(38);
+    expect(inContract.length).toBe(31);
+  });
+
+  it("answers 404 route_not_found outside the contract", async () => {
+    const { key } = await newAccount();
+    for (const [method, path] of [
+      ["GET", "/collections"],
+      ["POST", "/collections"],
+      ["GET", "/earnings"],
+      ["POST", "/earnings/enable"],
+    ] as const) {
+      const response = await call(method, path, { key, ...(method === "POST" ? { body: {} } : {}) });
+      expect(response.status, `${method} ${path}`).toBe(404);
+      expect((response.body as Json).error).toMatchObject({ type: "not_found_error", code: "route_not_found" });
+    }
   });
 });

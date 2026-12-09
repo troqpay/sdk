@@ -15,7 +15,7 @@ afterEach(() => {
 
 const ID = "id_1";
 
-/** One SDK call per operation of the contract (later-phase operations are not in the SDK yet). */
+/** One SDK call per operation of the contract. */
 const calls: Record<string, (troqpay: TroqPay) => PromiseLike<unknown>> = {
   getAccount: (t) => t.account.retrieve(),
   listBalances: (t) => t.balances.list(),
@@ -57,20 +57,18 @@ const anyBody = () => jsonResponse({ data: [], nextCursor: null, id: ID, status:
 
 describe("contract coverage", () => {
   const { operations, operationIdLines } = contractOperations();
-  const current = operations.filter((operation) => !operation.later);
 
   it("reads every operation of openapi.yaml", () => {
     expect(operations.length).toBeGreaterThan(30);
     expect(operations).toHaveLength(operationIdLines);
     expect(operations.every((operation) => operation.operationId !== "")).toBe(true);
-    expect(operations.some((operation) => operation.later)).toBe(true);
   });
 
-  it("has an SDK call for every operation that is not marked for a later phase", () => {
-    expect(Object.keys(calls).sort()).toEqual(current.map((operation) => operation.operationId).sort());
+  it("has an SDK call for every operation", () => {
+    expect(Object.keys(calls).sort()).toEqual(operations.map((operation) => operation.operationId).sort());
   });
 
-  it.each(current.map((operation) => [operation.operationId, operation] as const))(
+  it.each(operations.map((operation) => [operation.operationId, operation] as const))(
     "%s calls the contract's method and path",
     async (operationId, operation) => {
       const { fetch, requests } = scriptedFetch(anyBody());
@@ -89,7 +87,7 @@ describe("contract coverage", () => {
   );
 
   it.each(
-    current
+    operations
       .filter((operation) => operation.method === "POST")
       .map((operation) => [operation.operationId, operation.idempotencyKey] as const),
   )("%s is retried after a 500 only when the contract lists Idempotency-Key (%s)", async (operationId, listed) => {

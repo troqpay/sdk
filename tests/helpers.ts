@@ -85,8 +85,6 @@ export type ContractOperation = {
   operationId: string;
   method: string;
   path: string;
-  /** x-troqpay-phase: later */
-  later: boolean;
   /** Lists the Idempotency-Key header. */
   idempotencyKey: boolean;
 };
@@ -114,14 +112,13 @@ export function contractOperations(): { operations: ContractOperation[]; operati
     }
     match = /^ {4}(get|post|put|patch|delete):$/u.exec(line);
     if (match) {
-      current = { operationId: "", method: match[1]!.toUpperCase(), path, later: false, idempotencyKey: false };
+      current = { operationId: "", method: match[1]!.toUpperCase(), path, idempotencyKey: false };
       operations.push(current);
       continue;
     }
     if (!current) continue;
     match = /^ {6}operationId: (\w+)$/u.exec(line);
     if (match) current.operationId = match[1]!;
-    if (/^ {6}x-troqpay-phase: later$/u.test(line)) current.later = true;
     if (/^ {8}- \$ref: "#\/components\/parameters\/IdempotencyKey(Required)?"$/u.test(line)) current.idempotencyKey = true;
   }
   const operationIdLines = section.filter((line) => /^\s+operationId: /u.test(line)).length;

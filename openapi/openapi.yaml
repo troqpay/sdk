@@ -17,7 +17,7 @@ info:
 
     ## Payments need the owner's approval
 
-    An API key never moves money on its own. In production, a payout you create with the API waits with status `awaiting_approval` until the account owner approves the payment in the TroqPay app. In the sandbox, payouts do not wait for approval.
+    An API key never moves money on its own. In production, a payout you create with the API waits with status `awaiting_approval` until the account owner approves the payment in the TroqPay app. In the sandbox, payouts complete on their own, except an amount ending in `.99`, which waits in `awaiting_approval` until you call `approveSandboxPayout`, so you can rehearse the production path.
 
     ## Authentication and scopes
 
@@ -58,9 +58,6 @@ servers:
     description: Sandbox on Stellar testnet. Use a `tpk_test_` key. Test money only.
   - url: https://api.troqpay.com/v1
     description: Production. Use a `tpk_live_` key. Not open yet.
-x-troqpay-reserved-paths:
-  - /users
-  - /sessions
 tags:
   - name: Account
     description: The TroqPay account that owns the API key.
@@ -111,7 +108,7 @@ tags:
 
       - A new account is approved at once, and all its receiving details are active, with test numbers.
       - Pix and SPEI deposits pay themselves and complete in about 10 seconds.
-      - Payouts complete in about 10 seconds and do not wait for approval. USDC sent to a Stellar wallet is a real testnet transaction.
+      - Payouts complete on their own in about 10 seconds. The exception is an amount ending in `.99`: the payout waits in `awaiting_approval` until you call `approveSandboxPayout`, so you can rehearse the production path. USDC sent to a Stellar wallet is a real testnet transaction.
       - Quotes use the public fee table and fixed test exchange rates.
       - USDC is a test asset issued by TroqPay on Stellar testnet. It has no value. A wallet outside TroqPay needs a trustline to the asset shown in the USDC receiving details.
 
@@ -121,17 +118,9 @@ tags:
       | --- | --- | --- | --- |
       | `.13` | `Fail` | `failed` | `failed` |
       | `.66` | `Refund` | `refunded` | `completed`, then `refunded` |
-      | `.77` | | `expired` | `expired` |
+      | `.77` | | `expired` | `awaiting_approval`, then `expired` |
       | `.88` | `Review` | `under_review`, then `completed` | `under_review`, then `completed` |
       | `.99` | | | `awaiting_approval` until you call `approveSandboxPayout` |
-  - name: Collections
-    x-troqpay-phase: later
-    description: |
-      Later phase. Charge your customers with a hosted checkout, for accounts that sell with TroqPay. These operations answer 501 `not_available_yet` until they are released.
-  - name: Earnings
-    x-troqpay-phase: later
-    description: |
-      Later phase. Optional earnings on your USDC balance, with a variable rate. Turning them on or off needs the account owner's approval in the TroqPay app. These operations answer 501 `not_available_yet` until they are released.
 paths:
   /account:
     get:
@@ -913,7 +902,7 @@ paths:
       description: |
         Pays a recipient from your USDC balance. Send a `quoteId`, or a `recipientId` with `sourceAmount` (bank and Pix) or `targetAmount` (USDC to a Stellar wallet), and TroqPay quotes it for you.
 
-        In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing`.
+        In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing` and completes on its own, except an amount ending in `.99`, which starts as `awaiting_approval` and waits until you call `approveSandboxPayout`.
 
         A bank or Pix payment to someone else needs a `purpose`. A payment to an account TroqPay verified as the holder's own does not.
       tags:
@@ -1621,253 +1610,6 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-  /collections:
-    post:
-      operationId: createCollection
-      summary: Create a collection
-      description: Later phase. Charges a customer through a hosted checkout. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Collections
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - collections:write
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/CollectionCreate"
-      responses:
-        "201":
-          description: The collection.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Collection"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-    get:
-      operationId: listCollections
-      summary: List collections
-      description: Later phase. Returns your collections. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Collections
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - read
-      parameters:
-        - $ref: "#/components/parameters/Limit"
-        - $ref: "#/components/parameters/Cursor"
-      responses:
-        "200":
-          description: A page of collections.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CollectionList"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-  /collections/{collectionId}:
-    get:
-      operationId: getCollection
-      summary: Get a collection
-      description: Later phase. Returns one collection. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Collections
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - read
-      parameters:
-        - $ref: "#/components/parameters/CollectionId"
-      responses:
-        "200":
-          description: The collection.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Collection"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-  /collections/{collectionId}/cancel:
-    post:
-      operationId: cancelCollection
-      summary: Cancel a collection
-      description: Later phase. Cancels a collection that was not paid. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Collections
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - collections:write
-      parameters:
-        - $ref: "#/components/parameters/CollectionId"
-      responses:
-        "200":
-          description: The cancelled collection.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Collection"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-  /earnings:
-    get:
-      operationId: getEarnings
-      summary: Get earnings
-      description: Later phase. Returns whether earnings are on, the USDC in earnings and how much it earned. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Earnings
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - read
-      responses:
-        "200":
-          description: The earnings.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Earnings"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-  /earnings/enable:
-    post:
-      operationId: enableEarnings
-      summary: Turn earnings on
-      description: Later phase. Asks to turn earnings on. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Earnings
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - earnings:write
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      responses:
-        "202":
-          description: The change waits for the account owner's approval.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EarningsChange"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
-  /earnings/disable:
-    post:
-      operationId: disableEarnings
-      summary: Turn earnings off
-      description: Later phase. Asks to take all USDC out of earnings and turn them off. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
-      tags:
-        - Earnings
-      x-troqpay-phase: later
-      security:
-        - bearerAuth:
-            - earnings:write
-      parameters:
-        - $ref: "#/components/parameters/IdempotencyKey"
-      responses:
-        "202":
-          description: The change waits for the account owner's approval.
-          headers:
-            Request-Id:
-              $ref: "#/components/headers/RequestId"
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/EarningsChange"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "409":
-          $ref: "#/components/responses/Conflict"
-        "429":
-          $ref: "#/components/responses/TooManyRequests"
-        "500":
-          $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableYet"
 webhooks:
   deposit.created:
     post:
@@ -2391,13 +2133,6 @@ components:
       description: The event ID, `evt_...`.
       schema:
         type: string
-    CollectionId:
-      name: collectionId
-      in: path
-      required: true
-      description: The collection ID, `col_...`.
-      schema:
-        type: string
     TroqPaySignature:
       name: TroqPay-Signature
       in: header
@@ -2550,21 +2285,6 @@ components:
               type: internal_error
               code: internal_error
               message: Something went wrong. Try again later.
-              requestId: req_7f3c2a1b9e8d4c6a
-    NotAvailableYet:
-      description: This operation belongs to a later phase and is not available yet.
-      headers:
-        Request-Id:
-          $ref: "#/components/headers/RequestId"
-      content:
-        application/json:
-          schema:
-            $ref: "#/components/schemas/ErrorResponse"
-          example:
-            error:
-              type: business_error
-              code: not_available_yet
-              message: This operation is not available yet.
               requestId: req_7f3c2a1b9e8d4c6a
     ServiceUnavailable:
       description: A payment network did not answer. `retryable` says whether the same request can work later.
@@ -2721,7 +2441,17 @@ components:
         code:
           type: string
           description: |
-            A stable code for your logic. Codes include `invalid_api_key`, `missing_scope`, `account_restricted`, `invalid_request`, `resource_not_found`, `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `rail_not_available`, `purpose_required`, `recipient_missing_trustline`, `recipient_account_not_found`, `recipient_memo_required`, `recipient_exists`, `idempotency_key_reused`, `idempotency_in_progress`, `payout_not_cancellable`, `receipt_not_available`, `provider_unavailable`, `rate_limited` and `not_available_yet`.
+            A stable code for your logic. This list can grow, so handle a code you do not know by its `type`.
+
+            - 400 `validation_error`: `invalid_request` (see `details`), `invalid_json`, `idempotency_key_required`.
+            - 401 `auth_error`: `missing_api_key`, `invalid_api_key`.
+            - 403 `auth_error`: `missing_scope`, `account_restricted`.
+            - 404 `not_found_error`: `resource_not_found`, `route_not_found`.
+            - 409 `conflict_error`: `idempotency_key_reused`, `idempotency_in_progress`, `quote_already_used`, `recipient_exists`, `payout_not_cancellable`, `payout_not_awaiting_approval` (sandbox only), `receipt_not_available`.
+            - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`.
+            - 429 `rate_limit_error`: `rate_limited`.
+            - 500 `internal_error`: `internal_error`.
+            - 503 `provider_error`: `provider_unavailable`.
         message:
           type: string
           description: A message for people. It can change, so do not parse it.
@@ -2911,7 +2641,7 @@ components:
         - `payout`: money out to a bank account or a Stellar wallet.
         - `fee`: the TroqPay fee of the movement in `feeOf`.
         - `refund`: money back to your balance, such as a payout that came back.
-        - `earnings`: money moved into or out of earnings, or earned.
+        - `earnings`: USDC moved into or out of optional earnings in the TroqPay app, or earned there.
         - `other`: anything else, such as an adjustment.
     Transaction:
       type: object
@@ -4385,7 +4115,7 @@ components:
         - cancelled
         - expired
       description: |
-        - `awaiting_approval`: production only. Waits until the account owner approves the payment in the TroqPay app.
+        - `awaiting_approval`: waits until the account owner approves the payment in the TroqPay app. In the sandbox, only special amounts wait: `.99` until you call `approveSandboxPayout`, and `.77` until it expires.
         - `processing`: on its way.
         - `under_review`: being reviewed. We contact you if we need anything.
         - `completed`: the recipient got the money.
@@ -4940,176 +4670,3 @@ components:
           maxLength: 200
         metadata:
           $ref: "#/components/schemas/Metadata"
-    Collection:
-      type: object
-      x-troqpay-phase: later
-      required:
-        - id
-        - livemode
-        - status
-        - method
-        - amount
-        - currency
-        - description
-        - checkoutUrl
-        - customer
-        - metadata
-        - expiresAt
-        - paidAt
-        - createdAt
-      properties:
-        id:
-          type: string
-          examples:
-            - col_8b3d6f1a9c4e2b7d
-        livemode:
-          $ref: "#/components/schemas/Livemode"
-        status:
-          type: string
-          enum:
-            - open
-            - paid
-            - expired
-            - cancelled
-        method:
-          type: string
-          enum:
-            - pix
-            - bank_transfer
-            - usdc
-        amount:
-          $ref: "#/components/schemas/DecimalAmount"
-        currency:
-          type: string
-          enum:
-            - BRL
-            - USD
-            - EUR
-            - USDC
-        description:
-          type:
-            - string
-            - "null"
-        checkoutUrl:
-          type: string
-          format: uri
-          description: The hosted checkout page your customer pays on.
-        customer:
-          oneOf:
-            - $ref: "#/components/schemas/CollectionCustomer"
-            - type: "null"
-        metadata:
-          $ref: "#/components/schemas/Metadata"
-        expiresAt:
-          $ref: "#/components/schemas/NullableTimestamp"
-        paidAt:
-          $ref: "#/components/schemas/NullableTimestamp"
-        createdAt:
-          $ref: "#/components/schemas/Timestamp"
-    CollectionCustomer:
-      type: object
-      required:
-        - name
-      properties:
-        name:
-          type: string
-          minLength: 1
-          maxLength: 120
-        email:
-          type:
-            - string
-            - "null"
-          format: email
-    CollectionCreate:
-      type: object
-      x-troqpay-phase: later
-      required:
-        - method
-        - amount
-        - currency
-      properties:
-        method:
-          type: string
-          enum:
-            - pix
-            - bank_transfer
-            - usdc
-        amount:
-          $ref: "#/components/schemas/DecimalAmount"
-        currency:
-          type: string
-          enum:
-            - BRL
-            - USD
-            - EUR
-            - USDC
-        description:
-          type: string
-          maxLength: 255
-        customer:
-          $ref: "#/components/schemas/CollectionCustomer"
-        metadata:
-          $ref: "#/components/schemas/Metadata"
-    CollectionList:
-      type: object
-      x-troqpay-phase: later
-      required:
-        - data
-        - nextCursor
-      properties:
-        data:
-          type: array
-          items:
-            $ref: "#/components/schemas/Collection"
-        nextCursor:
-          type:
-            - string
-            - "null"
-    Earnings:
-      type: object
-      x-troqpay-phase: later
-      required:
-        - livemode
-        - status
-        - balance
-        - earned
-        - rate
-        - updatedAt
-      properties:
-        livemode:
-          $ref: "#/components/schemas/Livemode"
-        status:
-          type: string
-          enum:
-            - "off"
-            - awaiting_approval
-            - "on"
-        balance:
-          $ref: "#/components/schemas/DecimalAmount"
-          description: The USDC in earnings.
-        earned:
-          $ref: "#/components/schemas/DecimalAmount"
-          description: The USDC earned so far.
-        rate:
-          type:
-            - string
-            - "null"
-          description: The current annual rate, in percent. It changes over time.
-        updatedAt:
-          $ref: "#/components/schemas/Timestamp"
-    EarningsChange:
-      type: object
-      x-troqpay-phase: later
-      required:
-        - status
-        - approvalUrl
-      properties:
-        status:
-          type: string
-          const: awaiting_approval
-        approvalUrl:
-          type:
-            - string
-            - "null"
-          format: uri
-          description: Production only. A link to this change, where the account owner approves it in the TroqPay app.

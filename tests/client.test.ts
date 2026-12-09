@@ -345,7 +345,7 @@ describe("retries", () => {
     [404, "not_found_error", "resource_not_found", {}],
     [409, "conflict_error", "idempotency_key_reused", {}],
     [422, "business_error", "insufficient_balance", {}],
-    [501, "business_error", "not_available_yet", {}],
+    [501, "internal_error", "internal_error", {}],
     [503, "provider_error", "provider_unavailable", { retryable: false }],
   ])("does not retry a %i %s", async (status, type, code, extra) => {
     const { fetch, requests } = scriptedFetch(errorResponse(status, { type, code, ...extra }));

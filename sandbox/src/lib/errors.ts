@@ -66,9 +66,6 @@ export const conflict = (code: string, message: string) =>
 export const business = (code: string, message: string, extra: ErrorExtra = {}) =>
   new ApiError(422, "business_error", code, message, extra);
 
-export const notAvailableYet = () =>
-  new ApiError(501, "business_error", "not_available_yet", "This operation is not available yet.");
-
 export const rateLimited = (retryAfterSeconds: number) =>
   new ApiError(429, "rate_limit_error", "rate_limited", "Too many requests. Try again later.", {
     retryAfterSeconds,

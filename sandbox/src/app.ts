@@ -7,7 +7,6 @@ import { Db } from "./lib/db";
 import { randomBytes, toHex } from "./lib/util";
 import { registerCore } from "./routes/core";
 import { registerInternal } from "./routes/internal";
-import { registerLater } from "./routes/later";
 import { registerMoney } from "./routes/money";
 import { registerSandbox } from "./routes/sandbox";
 import { registerWebhooks } from "./routes/webhooks";
@@ -36,7 +35,6 @@ export function createApp(): Hono<AppEnv> {
   registerMoney(app);
   registerWebhooks(app);
   registerSandbox(app);
-  registerLater(app);
   registerInternal(app);
 
   app.notFound((c) => errorResponse(c, new ApiError(404, "not_found_error", "route_not_found", "No route matches this method and path.")));

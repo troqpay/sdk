@@ -13,9 +13,7 @@ export type Scope =
   | "recipients:write"
   | "deposits:write"
   | "payouts:write"
-  | "webhooks:write"
-  | "collections:write"
-  | "earnings:write";
+  | "webhooks:write";
 
 export const ALL_SCOPES: Scope[] = [
   "read",
@@ -23,8 +21,6 @@ export const ALL_SCOPES: Scope[] = [
   "deposits:write",
   "payouts:write",
   "webhooks:write",
-  "collections:write",
-  "earnings:write",
 ];
 
 export type AppEnv = {

@@ -1,5 +1,5 @@
 /**
- * End-to-end flows on the simulated chain: the workshop example, the special
+ * End-to-end flows on the simulated chain: the quickstart example, the special
  * values, transfers between sandbox accounts, signed webhooks and retries,
  * and the rule that the balance is always the sum of the statement.
  */
@@ -54,7 +54,7 @@ async function payout(key: string, body: Json) {
   return op("createPayout", "/payouts", { key, body, headers: { "idempotency-key": crypto.randomUUID() } });
 }
 
-describe("the workshop example: Pix in reais, USDC, SPEI out in pesos", () => {
+describe("the quickstart example: Pix in reais, USDC, SPEI out in pesos", () => {
   it("runs end to end", async () => {
     const { key } = await newAccount();
     const deposit = await op("createDeposit", "/deposits", { key, body: { rail: "pix", amount: "500.00" } });

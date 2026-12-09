@@ -29,7 +29,7 @@ function flowOf(c: Ctx): Flow {
 
 export function registerSandbox(app: Hono<AppEnv>): void {
   app.post("/v1/sandbox/accounts", async (c) => {
-    // A workshop room shares one IP address, so the limit is per minute and generous.
+    // A classroom or an office shares one IP address, so the limit is per minute and generous.
     checkRate(`ip:${c.req.header("cf-connecting-ip") ?? "local"}`, 60, 60_000, c.get("now"));
     const body = await readBody(
       c,

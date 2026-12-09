@@ -283,7 +283,7 @@ export interface paths {
          * Create a payout
          * @description Pays a recipient from your USDC balance. Send a `quoteId`, or a `recipientId` with `sourceAmount` (bank and Pix) or `targetAmount` (USDC to a Stellar wallet), and TroqPay quotes it for you.
          *
-         *     In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing`.
+         *     In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing` and completes on its own, except an amount ending in `.99`, which starts as `awaiting_approval` and waits until you call `approveSandboxPayout`.
          *
          *     A bank or Pix payment to someone else needs a `purpose`. A payment to an account TroqPay verified as the holder's own does not.
          */
@@ -520,130 +520,6 @@ export interface paths {
          * @description Sandbox only. Approves a payout in `awaiting_approval`. In production, the account owner approves the payment in the TroqPay app instead. In the sandbox, only payouts with an amount ending in `.99` wait for approval.
          */
         post: operations["approveSandboxPayout"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/collections": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List collections
-         * @description Later phase. Returns your collections. Answers 501 `not_available_yet` until it is released.
-         */
-        get: operations["listCollections"];
-        put?: never;
-        /**
-         * Create a collection
-         * @description Later phase. Charges a customer through a hosted checkout. Answers 501 `not_available_yet` until it is released.
-         */
-        post: operations["createCollection"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/collections/{collectionId}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get a collection
-         * @description Later phase. Returns one collection. Answers 501 `not_available_yet` until it is released.
-         */
-        get: operations["getCollection"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/collections/{collectionId}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Cancel a collection
-         * @description Later phase. Cancels a collection that was not paid. Answers 501 `not_available_yet` until it is released.
-         */
-        post: operations["cancelCollection"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/earnings": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get earnings
-         * @description Later phase. Returns whether earnings are on, the USDC in earnings and how much it earned. Answers 501 `not_available_yet` until it is released.
-         */
-        get: operations["getEarnings"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/earnings/enable": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Turn earnings on
-         * @description Later phase. Asks to turn earnings on. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
-         */
-        post: operations["enableEarnings"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/earnings/disable": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Turn earnings off
-         * @description Later phase. Asks to take all USDC out of earnings and turn them off. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
-         */
-        post: operations["disableEarnings"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1027,7 +903,19 @@ export interface components {
         ErrorBody: {
             /** @enum {string} */
             type: "auth_error" | "validation_error" | "business_error" | "not_found_error" | "conflict_error" | "provider_error" | "rate_limit_error" | "internal_error";
-            /** @description A stable code for your logic. Codes include `invalid_api_key`, `missing_scope`, `account_restricted`, `invalid_request`, `resource_not_found`, `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `rail_not_available`, `purpose_required`, `recipient_missing_trustline`, `recipient_account_not_found`, `recipient_memo_required`, `recipient_exists`, `idempotency_key_reused`, `idempotency_in_progress`, `payout_not_cancellable`, `receipt_not_available`, `provider_unavailable`, `rate_limited` and `not_available_yet`. */
+            /**
+             * @description A stable code for your logic. This list can grow, so handle a code you do not know by its `type`.
+             *
+             *     - 400 `validation_error`: `invalid_request` (see `details`), `invalid_json`, `idempotency_key_required`.
+             *     - 401 `auth_error`: `missing_api_key`, `invalid_api_key`.
+             *     - 403 `auth_error`: `missing_scope`, `account_restricted`.
+             *     - 404 `not_found_error`: `resource_not_found`, `route_not_found`.
+             *     - 409 `conflict_error`: `idempotency_key_reused`, `idempotency_in_progress`, `quote_already_used`, `recipient_exists`, `payout_not_cancellable`, `payout_not_awaiting_approval` (sandbox only), `receipt_not_available`.
+             *     - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`.
+             *     - 429 `rate_limit_error`: `rate_limited`.
+             *     - 500 `internal_error`: `internal_error`.
+             *     - 503 `provider_error`: `provider_unavailable`.
+             */
             code: string;
             /** @description A message for people. It can change, so do not parse it. */
             message: string;
@@ -1138,7 +1026,7 @@ export interface components {
          *     - `payout`: money out to a bank account or a Stellar wallet.
          *     - `fee`: the TroqPay fee of the movement in `feeOf`.
          *     - `refund`: money back to your balance, such as a payout that came back.
-         *     - `earnings`: money moved into or out of earnings, or earned.
+         *     - `earnings`: USDC moved into or out of optional earnings in the TroqPay app, or earned there.
          *     - `other`: anything else, such as an adjustment.
          * @enum {string}
          */
@@ -1917,7 +1805,7 @@ export interface components {
             deleted: true;
         };
         /**
-         * @description - `awaiting_approval`: production only. Waits until the account owner approves the payment in the TroqPay app.
+         * @description - `awaiting_approval`: waits until the account owner approves the payment in the TroqPay app. In the sandbox, only special amounts wait: `.99` until you call `approveSandboxPayout`, and `.77` until it expires.
          *     - `processing`: on its way.
          *     - `under_review`: being reviewed. We contact you if we need anything.
          *     - `completed`: the recipient got the money.
@@ -2193,69 +2081,6 @@ export interface components {
             senderName?: string;
             metadata?: components["schemas"]["Metadata"];
         };
-        Collection: {
-            /** @example col_8b3d6f1a9c4e2b7d */
-            id: string;
-            livemode: components["schemas"]["Livemode"];
-            /** @enum {string} */
-            status: "open" | "paid" | "expired" | "cancelled";
-            /** @enum {string} */
-            method: "pix" | "bank_transfer" | "usdc";
-            amount: components["schemas"]["DecimalAmount"];
-            /** @enum {string} */
-            currency: "BRL" | "USD" | "EUR" | "USDC";
-            description: string | null;
-            /**
-             * Format: uri
-             * @description The hosted checkout page your customer pays on.
-             */
-            checkoutUrl: string;
-            customer: components["schemas"]["CollectionCustomer"] | null;
-            metadata: components["schemas"]["Metadata"];
-            expiresAt: components["schemas"]["NullableTimestamp"];
-            paidAt: components["schemas"]["NullableTimestamp"];
-            createdAt: components["schemas"]["Timestamp"];
-        };
-        CollectionCustomer: {
-            name: string;
-            /** Format: email */
-            email?: string | null;
-        };
-        CollectionCreate: {
-            /** @enum {string} */
-            method: "pix" | "bank_transfer" | "usdc";
-            amount: components["schemas"]["DecimalAmount"];
-            /** @enum {string} */
-            currency: "BRL" | "USD" | "EUR" | "USDC";
-            description?: string;
-            customer?: components["schemas"]["CollectionCustomer"];
-            metadata?: components["schemas"]["Metadata"];
-        };
-        CollectionList: {
-            data: components["schemas"]["Collection"][];
-            nextCursor: string | null;
-        };
-        Earnings: {
-            livemode: components["schemas"]["Livemode"];
-            /** @enum {string} */
-            status: "off" | "awaiting_approval" | "on";
-            /** @description The USDC in earnings. */
-            balance: components["schemas"]["DecimalAmount"];
-            /** @description The USDC earned so far. */
-            earned: components["schemas"]["DecimalAmount"];
-            /** @description The current annual rate, in percent. It changes over time. */
-            rate: string | null;
-            updatedAt: components["schemas"]["Timestamp"];
-        };
-        EarningsChange: {
-            /** @constant */
-            status: "awaiting_approval";
-            /**
-             * Format: uri
-             * @description Production only. A link to this change, where the account owner approves it in the TroqPay app.
-             */
-            approvalUrl: string | null;
-        };
     };
     responses: {
         /** @description The request is not valid. `details` lists each field with a problem. */
@@ -2426,26 +2251,6 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description This operation belongs to a later phase and is not available yet. */
-        NotAvailableYet: {
-            headers: {
-                "Request-Id": components["headers"]["RequestId"];
-                [name: string]: unknown;
-            };
-            content: {
-                /**
-                 * @example {
-                 *       "error": {
-                 *         "type": "business_error",
-                 *         "code": "not_available_yet",
-                 *         "message": "This operation is not available yet.",
-                 *         "requestId": "req_7f3c2a1b9e8d4c6a"
-                 *       }
-                 *     }
-                 */
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
-        };
         /** @description A payment network did not answer. `retryable` says whether the same request can work later. */
         ServiceUnavailable: {
             headers: {
@@ -2507,8 +2312,6 @@ export interface components {
         WebhookEndpointId: string;
         /** @description The event ID, `evt_...`. */
         EventId: string;
-        /** @description The collection ID, `col_...`. */
-        CollectionId: string;
         /**
          * @description `t=<unix seconds>,v1=<hex>`. After a secret rotation, the header carries two `v1` values for 24 hours. See the Webhooks tag for how to verify it.
          * @example t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368
@@ -3626,218 +3429,6 @@ export interface operations {
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-        };
-    };
-    listCollections: {
-        parameters: {
-            query?: {
-                /** @description How many items to return. */
-                limit?: components["parameters"]["Limit"];
-                /** @description The `nextCursor` of the previous page. */
-                cursor?: components["parameters"]["Cursor"];
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description A page of collections. */
-            200: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CollectionList"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    createCollection: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description A unique key for this request, such as your order ID. A retry with the same key and body returns the first response. */
-                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CollectionCreate"];
-            };
-        };
-        responses: {
-            /** @description The collection. */
-            201: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Collection"];
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    getCollection: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description The collection ID, `col_...`. */
-                collectionId: components["parameters"]["CollectionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The collection. */
-            200: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Collection"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    cancelCollection: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description The collection ID, `col_...`. */
-                collectionId: components["parameters"]["CollectionId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The cancelled collection. */
-            200: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Collection"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    getEarnings: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The earnings. */
-            200: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Earnings"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    enableEarnings: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description A unique key for this request, such as your order ID. A retry with the same key and body returns the first response. */
-                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The change waits for the account owner's approval. */
-            202: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EarningsChange"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            409: components["responses"]["Conflict"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
-        };
-    };
-    disableEarnings: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description A unique key for this request, such as your order ID. A retry with the same key and body returns the first response. */
-                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The change waits for the account owner's approval. */
-            202: {
-                headers: {
-                    "Request-Id": components["headers"]["RequestId"];
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EarningsChange"];
-                };
-            };
-            401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
-            409: components["responses"]["Conflict"];
-            429: components["responses"]["TooManyRequests"];
-            500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableYet"];
         };
     };
     depositCreatedWebhook: {
