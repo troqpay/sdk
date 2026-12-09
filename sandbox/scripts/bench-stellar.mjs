@@ -94,6 +94,23 @@ for (const count of [4, 19]) {
     batch(wallets.slice(0, count).map((wallet) => ({ kind: "create_wallet", wallet: wallet.publicKey() }))),
   );
 }
+// After a testnet reset: each wallet is created again with its USDC, and the issuer's home domain is set.
+for (const count of [4, 19]) {
+  time(`restore ${count} wallets with USDC (issuer + ${count} sign)`, 100, () =>
+    buildBatchTransaction({
+      issuer,
+      sequence: "123456789",
+      asset,
+      walletKeys,
+      homeDomain: "sandbox.troqpay.com",
+      ops: wallets.slice(0, count).flatMap((wallet) => [
+        { kind: "create_wallet", wallet: wallet.publicKey() },
+        { kind: "mint", wallet: wallet.publicKey(), amount: "63.55" },
+      ]),
+    }),
+  );
+}
+time("wallet keypair from its secret", 300, () => Keypair.fromSecret(wallets[0].secret()));
 const sealed = await encryptSecret(wallets[0].secret(), Buffer.from(new Uint8Array(32).fill(7)).toString("base64"), false);
 await timeAsync("decrypt 1 wallet key (AES-GCM)", 300, () => decryptSecret(sealed, Buffer.from(new Uint8Array(32).fill(7)).toString("base64"), false));
 const body = JSON.stringify({ id: "evt_1", type: "deposit.completed", data: { deposit: { id: "dep_1", amount: "500.00" } } });

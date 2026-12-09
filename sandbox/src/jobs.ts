@@ -2,7 +2,8 @@
  * One clock cycle. The Clock Durable Object runs it on its alarm; tests run it
  * with a chosen `now`. Each cycle stays within the platform's per-invocation
  * limits: few subrequests (RPC calls and webhook deliveries are capped) and a
- * D1 query budget, leaving the rest for the next cycle.
+ * D1 query budget, leaving the rest for the next cycle. After a testnet reset
+ * the cycle restores the issuer and the wallets first (src/restore.ts).
  */
 import { Keypair } from "@stellar/stellar-base";
 
@@ -34,6 +35,7 @@ import { deliverDue, type EndpointCache } from "./domain/webhooks";
 import { Db, Writes } from "./lib/db";
 import { formatUsdc } from "./lib/money";
 import { decryptSecret, encryptSecret, newId, parseJson, sha256Hex } from "./lib/util";
+import { activeRestore, advanceRestore, startRestore } from "./restore";
 
 warmUpSigning();
 
@@ -47,7 +49,14 @@ const INGEST_EVERY_MS = 60_000;
 /** Leave room for the bookkeeping at the end of the cycle. */
 const RESERVE_QUERIES = 12;
 
-type Cycle = Flow & { mode: "testnet" | "offline"; fetch: FetchFn; processed: Record<string, number>; soon: boolean };
+type Cycle = Flow & {
+  mode: "testnet" | "offline";
+  fetch: FetchFn;
+  processed: Record<string, number>;
+  soon: boolean;
+  /** A testnet restore is running: other movements wait. */
+  restoring: boolean;
+};
 
 function count(cycle: Cycle, key: string, amount = 1) {
   cycle.processed[key] = (cycle.processed[key] ?? 0) + amount;
@@ -95,7 +104,7 @@ async function advancePayouts(cycle: Cycle): Promise<void> {
 
 export type OpRow = {
   id: string;
-  kind: BatchOp["kind"];
+  kind: "create_wallet" | "mint" | "burn" | "pay";
   account_id: string | null;
   wallet_address: string;
   destination: string | null;
@@ -166,16 +175,45 @@ export function pickBatch(ops: OpRow[], readyWallets: Set<string>, maxSigners: n
   return picked;
 }
 
-/** Testnet: one transaction in flight; poll it, or build and send the next batch. */
+/**
+ * The issuer is missing on the network. If D1 has wallets that were on it,
+ * the testnet was reset and a restore starts; returns whether it did.
+ */
+async function restoreIfReset(cycle: Cycle): Promise<boolean> {
+  if (!(await startRestore(cycle.db, cycle.now))) return false;
+  cycle.restoring = true;
+  cycle.soon = true;
+  return true;
+}
+
+async function issuerMissing(cycle: Cycle): Promise<boolean> {
+  const issuer = await issuerKeypair(cycle.env);
+  return (await accountSequence(cycle.env, cycle.fetch, issuer.publicKey())) === null;
+}
+
+/**
+ * Testnet: one transaction in flight; poll it, or build and send the next
+ * batch. While a restore runs, the restore uses the cycle instead.
+ */
 async function settleTestnet(cycle: Cycle): Promise<void> {
   const env = cycle.env;
+  const restore = await activeRestore(cycle.db);
+  if (restore) {
+    cycle.restoring = true;
+    await advanceRestore(cycle, restore);
+    return;
+  }
   const submitted = await cycle.db.all<OpRow>("SELECT * FROM chain_ops WHERE status = 'submitted'");
   if (submitted.length > 0) {
     const hash = submitted[0]!.tx_hash ?? "";
     const result = await getTransaction(env, cycle.fetch, hash);
     if (result.status === "SUCCESS") {
       cycle.writes.add("UPDATE chain_ops SET status = 'done' WHERE status = 'submitted' AND tx_hash = ?", hash);
-    } else if (result.status === "FAILED" || (submitted[0]!.submitted_at ?? 0) < cycle.now - 90_000) {
+    } else if (result.status === "FAILED") retryOrFail(cycle, submitted);
+    else if ((submitted[0]!.submitted_at ?? 0) < cycle.now - 90_000) {
+      // Not found for a while: lost, or the network was reset under it. The
+      // restore sends it again once it can no longer land.
+      if ((await issuerMissing(cycle)) && (await restoreIfReset(cycle))) return;
       retryOrFail(cycle, submitted);
     }
     await cycle.writes.commit();
@@ -197,7 +235,10 @@ async function settleTestnet(cycle: Cycle): Promise<void> {
   if (batch.length === 0) return;
   const issuer = await issuerKeypair(env);
   const sequence = await accountSequence(env, cycle.fetch, issuer.publicKey());
-  if (sequence === null) throw new Error("The issuer account does not exist on testnet. Run /internal/bootstrap.");
+  if (sequence === null) {
+    if (await restoreIfReset(cycle)) return;
+    throw new Error("The issuer account does not exist on testnet. Run /internal/bootstrap.");
+  }
   const walletKeys = new Map<string, Keypair>();
   for (const row of walletRows) {
     if (batch.some((op) => op.wallet_address === row.address && op.kind !== "mint")) {
@@ -332,6 +373,8 @@ async function ingestExternalUsdc(cycle: Cycle): Promise<void> {
   );
   const checkedAt = Number(state.find((row) => row.key === "events_checked_at")?.value ?? "0");
   if (cycle.now - checkedAt < INGEST_EVERY_MS) return;
+  // Once a minute, also check that the issuer is still there: a reset removes it.
+  if (!cycle.restoring && (await issuerMissing(cycle)) && (await restoreIfReset(cycle))) return;
   const issuer = await issuerKeypair(env);
   const cursor = state.find((row) => row.key === "events_cursor")?.value;
   const from = cursor ? { cursor } : { startLedger: Math.max(1, (await getLatestLedger(env, cycle.fetch)) - 10) };
@@ -443,6 +486,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     fetch: deps.fetch,
     processed: {},
     soon: false,
+    restoring: false,
   };
   await advanceDeposits(cycle);
   await advancePayouts(cycle);
@@ -450,7 +494,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
   else {
     await settleTestnet(cycle);
     await ingestExternalUsdc(cycle);
-    await fillWalletPool(cycle);
+    if (!cycle.restoring) await fillWalletPool(cycle);
   }
   await applySettlements(cycle);
   if (hasBudget(cycle)) {

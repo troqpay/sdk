@@ -1,18 +1,20 @@
 /**
  * Operator routes (ADMIN_TOKEN): fund the issuer on testnet, run a clock
- * cycle, read the program metrics. Not part of the public contract.
+ * cycle, read the program metrics and the progress of a testnet restore.
+ * Not part of the public contract.
  */
 import type { Hono } from "hono";
 
 import { Operation, TransactionBuilder, Account } from "@stellar/stellar-base";
 
 import { issuerKeypair } from "../chain/keys";
-import { DEFAULT_FRIENDBOT_URL, NETWORK_ID, NETWORK_PASSPHRASE } from "../chain/network";
-import { accountSequence, sendTransaction } from "../chain/rpc";
-import { stellarMode } from "../env";
-import type { AppEnv, Ctx } from "../http";
+import { NETWORK_ID, NETWORK_PASSPHRASE } from "../chain/network";
+import { accountSequence, friendbot, sendTransaction } from "../chain/rpc";
+import { homeDomain as homeDomainOf, stellarMode } from "../env";
+import { wakeClock, type AppEnv, type Ctx } from "../http";
 import { runTick } from "../jobs";
 import { ApiError, providerUnavailable, unauthorized } from "../lib/errors";
+import { restoreProgress, startRestore } from "../restore";
 
 function requireAdmin(c: Ctx): void {
   const token = c.env.ADMIN_TOKEN;
@@ -46,19 +48,27 @@ export function registerInternal(app: Hono<AppEnv>): void {
     return c.body(toml, 200, { "content-type": "text/plain; charset=utf-8", "access-control-allow-origin": "*" });
   });
 
-  /** Testnet: funds the issuer with Friendbot and sets its home domain. */
+  /**
+   * Testnet: funds the issuer with Friendbot and sets its home domain. After a
+   * testnet reset (wallets in D1, no issuer on the network) it starts the
+   * restore instead, which also brings the wallets and their USDC back.
+   */
   app.post("/internal/bootstrap", async (c) => {
     requireAdmin(c);
     if (stellarMode(c.env) !== "testnet") throw new ApiError(409, "conflict_error", "offline_mode", "Offline mode has no chain.");
     const issuer = await issuerKeypair(c.env);
     let sequence = await accountSequence(c.env, fetch, issuer.publicKey());
+    if (sequence === null && (await startRestore(c.get("db"), c.get("now")))) {
+      wakeClock(c, c.get("now"));
+      return c.json({ issuer: issuer.publicKey(), restore: await restoreProgress(c.get("db")) }, 202);
+    }
     if (sequence === null) {
-      const funded = await fetch(`${c.env.FRIENDBOT_URL ?? DEFAULT_FRIENDBOT_URL}/?addr=${issuer.publicKey()}`);
-      if (!funded.ok) throw providerUnavailable(`Friendbot answered ${funded.status}.`);
+      const funded = await friendbot(c.env, fetch, issuer.publicKey());
+      if (funded !== 200) throw providerUnavailable(`Friendbot answered ${funded}.`);
       sequence = await accountSequence(c.env, fetch, issuer.publicKey());
       if (sequence === null) throw providerUnavailable("The issuer account is not on testnet yet. Try again.");
     }
-    const homeDomain = new URL(c.env.PUBLIC_BASE_URL ?? "https://sandbox.troqpay.com").host;
+    const homeDomain = homeDomainOf(c.env);
     const transaction = new TransactionBuilder(new Account(issuer.publicKey(), sequence), {
       fee: "200",
       networkPassphrase: NETWORK_PASSPHRASE,
@@ -76,16 +86,17 @@ export function registerInternal(app: Hono<AppEnv>): void {
     return c.json(await runTick(c.env, Date.now()));
   });
 
-  /** Program metrics: keys issued, first call, activated, first webhook. */
+  /** Program metrics (keys issued, first call, activated, first webhook) and the latest testnet restore. */
   app.get("/internal/metrics", async (c) => {
     requireAdmin(c);
-    const row = await c.get("db").first<Record<string, number>>(
+    const db = c.get("db");
+    const row = await db.first<Record<string, number>>(
       `SELECT COUNT(*) AS accounts,
               SUM(CASE WHEN first_call_at IS NOT NULL THEN 1 ELSE 0 END) AS called,
               SUM(CASE WHEN first_deposit_completed_at IS NOT NULL THEN 1 ELSE 0 END) AS activated,
               SUM(CASE WHEN first_webhook_ok_at IS NOT NULL THEN 1 ELSE 0 END) AS webhook_ok
        FROM accounts`,
     );
-    return c.json(row ?? {});
+    return c.json({ ...(row ?? {}), restore: await restoreProgress(db) });
   });
 }

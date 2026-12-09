@@ -14,16 +14,21 @@ export type StellarMemo = { type: "text" | "id"; value: string };
 
 export type BatchOp =
   | { kind: "create_wallet"; wallet: string }
+  /** The USDC trustline on a wallet whose account exists already, with XLM for its reserve. */
+  | { kind: "trust"; wallet: string }
   | { kind: "mint"; wallet: string; amount: string }
   | { kind: "burn"; wallet: string; amount: string }
   | { kind: "pay"; wallet: string; destination: string; amount: string; memo: StellarMemo | null };
 
 export const STARTING_BALANCE_XLM = "3";
+export const TRUST_RESERVE_XLM = "1";
 export const MAX_OPERATIONS = 100;
 export const MAX_SIGNATURES = 20;
+/** A transaction can land only until this long after it was built. */
+export const TX_TIMEOUT_SECONDS = 120;
 
 export function operationCount(op: BatchOp): number {
-  return op.kind === "create_wallet" ? 2 : 1;
+  return op.kind === "create_wallet" || op.kind === "trust" ? 2 : 1;
 }
 
 export function buildBatchTransaction(input: {
@@ -33,18 +38,21 @@ export function buildBatchTransaction(input: {
   ops: BatchOp[];
   walletKeys: Map<string, Keypair>;
   baseFee?: number;
+  /** Sets the issuer's home domain in the same transaction. */
+  homeDomain?: string;
 }): { envelope: string; hash: string } {
   const memos = input.ops.flatMap((op) => (op.kind === "pay" && op.memo ? [op.memo] : []));
   if (memos.length > 0 && input.ops.length > 1) throw new Error("A payment with a memo goes alone");
-  const operations = input.ops.reduce((total, op) => total + operationCount(op), 0);
+  const operations = input.ops.reduce((total, op) => total + operationCount(op), input.homeDomain === undefined ? 0 : 1);
   if (operations > MAX_OPERATIONS) throw new Error("Too many operations");
   const account = new Account(input.issuer.publicKey(), input.sequence);
   const builder = new TransactionBuilder(account, {
     fee: String(input.baseFee ?? 200),
     networkPassphrase: NETWORK_PASSPHRASE,
-  }).setTimeout(120);
+  }).setTimeout(TX_TIMEOUT_SECONDS);
   const memo = memos[0];
   if (memo) builder.addMemo(memo.type === "id" ? Memo.id(memo.value) : Memo.text(memo.value));
+  if (input.homeDomain !== undefined) builder.addOperation(Operation.setOptions({ homeDomain: input.homeDomain }));
   const signers = new Map<string, Keypair>();
   const sign = (wallet: string) => {
     const keypair = input.walletKeys.get(wallet);
@@ -55,6 +63,11 @@ export function buildBatchTransaction(input: {
     switch (op.kind) {
       case "create_wallet":
         builder.addOperation(Operation.createAccount({ destination: op.wallet, startingBalance: STARTING_BALANCE_XLM }));
+        builder.addOperation(Operation.changeTrust({ asset: input.asset, source: op.wallet }));
+        sign(op.wallet);
+        break;
+      case "trust":
+        builder.addOperation(Operation.payment({ destination: op.wallet, asset: Asset.native(), amount: TRUST_RESERVE_XLM }));
         builder.addOperation(Operation.changeTrust({ asset: input.asset, source: op.wallet }));
         sign(op.wallet);
         break;

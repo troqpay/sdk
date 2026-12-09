@@ -5,7 +5,7 @@
 import { Keypair, xdr, type Asset } from "@stellar/stellar-base";
 
 import type { Env } from "../env";
-import { DEFAULT_RPC_URL } from "./network";
+import { DEFAULT_FRIENDBOT_URL, DEFAULT_RPC_URL } from "./network";
 
 export type FetchFn = typeof fetch;
 
@@ -71,6 +71,15 @@ export async function getLedgerEntries(
     found.set(entry.key, xdr.LedgerEntryData.fromXDR(entry.xdr, "base64"));
   }
   return found;
+}
+
+/** Friendbot creates and funds a testnet account. It answers 400 when the account exists. */
+export async function friendbot(env: Env, fetchFn: FetchFn, address: string): Promise<number> {
+  const response = await fetchFn(`${env.FRIENDBOT_URL ?? DEFAULT_FRIENDBOT_URL}/?addr=${encodeURIComponent(address)}`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  await response.body?.cancel();
+  return response.status;
 }
 
 export async function accountSequence(env: Env, fetchFn: FetchFn, address: string): Promise<string | null> {

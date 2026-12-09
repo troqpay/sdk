@@ -41,3 +41,8 @@ export function simulationDelayMs(env: Env): number {
 export function reviewDelayMs(env: Env): number {
   return numberVar(env.REVIEW_DELAY_SECONDS, 60) * 1000;
 }
+
+/** The issuer's home domain: where its stellar.toml is served. */
+export function homeDomain(env: Env): string {
+  return new URL(env.PUBLIC_BASE_URL ?? "https://sandbox.troqpay.com").host;
+}
