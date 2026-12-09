@@ -1027,7 +1027,7 @@ export interface components {
         ErrorBody: {
             /** @enum {string} */
             type: "auth_error" | "validation_error" | "business_error" | "not_found_error" | "conflict_error" | "provider_error" | "rate_limit_error" | "internal_error";
-            /** @description A stable code for your logic. Codes include `invalid_api_key`, `missing_scope`, `account_restricted`, `invalid_request`, `resource_not_found`, `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `rail_not_available`, `purpose_required`, `recipient_missing_trustline`, `recipient_account_not_found`, `recipient_memo_required`, `idempotency_key_reused`, `idempotency_in_progress`, `payout_not_cancellable`, `receipt_not_available`, `provider_unavailable`, `rate_limited` and `not_available_yet`. */
+            /** @description A stable code for your logic. Codes include `invalid_api_key`, `missing_scope`, `account_restricted`, `invalid_request`, `resource_not_found`, `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `rail_not_available`, `purpose_required`, `recipient_missing_trustline`, `recipient_account_not_found`, `recipient_memo_required`, `recipient_exists`, `idempotency_key_reused`, `idempotency_in_progress`, `payout_not_cancellable`, `receipt_not_available`, `provider_unavailable`, `rate_limited` and `not_available_yet`. */
             code: string;
             /** @description A message for people. It can change, so do not parse it. */
             message: string;
