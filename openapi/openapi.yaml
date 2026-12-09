@@ -1,0 +1,5115 @@
+openapi: 3.1.0
+info:
+  title: TroqPay API
+  version: 1.0.0-preview
+  summary: Automate your TroqPay account.
+  description: |
+    The TroqPay API lets a business or a person automate their own TroqPay account. Read balances and the statement, share receiving details, add money by Pix or SPEI, quote and send payments to bank accounts and Stellar wallets, and get signed webhooks.
+
+    ## Environments
+
+    | Environment | Base URL | Keys |
+    | --- | --- | --- |
+    | Production | `https://api.troqpay.com/v1` | `tpk_live_` |
+    | Sandbox | `https://sandbox.troqpay.com/v1` | `tpk_test_` |
+
+    The sandbox runs on Stellar testnet and follows this same contract. Its USDC is a test asset issued by TroqPay, with no value. Operations tagged Sandbox exist only in the sandbox.
+
+    ## Payments need the owner's approval
+
+    An API key never moves money on its own. In production, a payout you create with the API waits with status `awaiting_approval` until the account owner approves the payment in the TroqPay app. In the sandbox, payouts do not wait for approval.
+
+    ## Authentication and scopes
+
+    Send your key as a bearer token: `Authorization: Bearer tpk_live_...`. Each key has scopes: `read`, `recipients:write`, `deposits:write`, `payouts:write` and `webhooks:write`. Each operation lists the scope it needs. Keep keys on your server.
+
+    ## Amounts and dates
+
+    Amounts are decimal strings, like `"500.00"`. USDC amounts have up to 7 decimal places. Other currencies have 2. Dates use ISO 8601 in UTC.
+
+    ## Errors
+
+    Every error has the same shape: `{ "error": { "type", "code", "message", "requestId", "details" } }`. Use `type` and `code` in your logic. `message` is for people and can change.
+
+    ## Idempotency
+
+    Send an `Idempotency-Key` header on POST requests. It is required to create a payout. A retry with the same key and the same body returns the first response, with the header `Idempotent-Replayed: true`. The same key with a different body returns 409 `idempotency_key_reused`. Keys are kept for 24 hours.
+
+    ## Pagination
+
+    List operations return `data` and `nextCursor`. Pass `nextCursor` as `cursor` to get the next page. `nextCursor` is `null` on the last page.
+
+    ## Rate limits
+
+    If you send too many requests, the API answers 429 with a `Retry-After` header. Wait that many seconds, then try again.
+
+    ## Request IDs
+
+    Every response has a `Request-Id` header. Include it when you contact support.
+  contact:
+    name: TroqPay
+    url: https://docs.troqpay.com
+    email: help@troqpay.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: https://api.troqpay.com/v1
+    description: Production. Use a `tpk_live_` key.
+  - url: https://sandbox.troqpay.com/v1
+    description: Sandbox on Stellar testnet. Use a `tpk_test_` key. Test money only.
+x-troqpay-reserved-paths:
+  - /users
+  - /sessions
+tags:
+  - name: Account
+    description: The TroqPay account that owns the API key.
+  - name: Balances
+    description: Money in the account.
+  - name: Transactions
+    description: The statement of the account, line by line, with a receipt for each completed line.
+  - name: Statements
+    description: The statement for a period, as a document for your records.
+  - name: Receiving details
+    description: |
+      The details others use to pay you, as the TroqPay app shows them under Receive: USDC on Stellar, US dollars, euros, reais and Mexican pesos. Each currency has a status and says who can pay into it.
+  - name: Deposits
+    description: |
+      Money coming into the account. Create a deposit to add reais by Pix or pesos by SPEI from a bank account in the account holder's name. Money that arrives through your receiving details, and USDC from another wallet, also shows up here.
+  - name: Quotes
+    description: The exchange rate, the TroqPay fee and the amounts, before you add money or pay someone. Fees follow the public fee table.
+  - name: Recipients
+    description: People and companies you pay, by Pix, SPEI, ACH, wire, SWIFT, SEPA, bank transfer in Argentina or USDC on Stellar.
+  - name: Payouts
+    description: |
+      Payments to a recipient's bank account, and USDC sent to a Stellar wallet. In production, every payout waits until the account owner approves the payment in the TroqPay app.
+  - name: Webhook endpoints
+    description: URLs where TroqPay sends signed events.
+  - name: Events
+    description: What happened to your deposits and payouts, with each webhook delivery and a way to send it again.
+  - name: Webhooks
+    description: |
+      TroqPay sends each event as a POST with a JSON body to your webhook endpoints.
+
+      Each delivery has a `TroqPay-Signature` header: `t=<unix seconds>,v1=<hex>`. To verify it:
+
+      1. Read `t` and every `v1` value from the header.
+      2. Build the signed payload: `t`, a period (`.`) and the raw request body, exactly as received.
+      3. Compute HMAC-SHA256 of the signed payload. The key is your whole endpoint secret (`whsec_...`) as text. Encode the result in lowercase hex.
+      4. Compare it with each `v1` value in constant time. One match is enough.
+      5. Reject the delivery if `t` is more than 5 minutes away from your clock.
+
+      After you rotate a secret, deliveries carry two `v1` values for 24 hours: one for the new secret and one for the previous one.
+
+      Answer with any 2xx status within 5 seconds. Any other answer, or no answer in time, is a failure. TroqPay tries a failed delivery again after 1, 5, 15 and 60 minutes. Use the event `id` to ignore a delivery you already processed.
+  - name: Sandbox
+    x-troqpay-environment: sandbox
+    description: |
+      These operations exist only in the sandbox, `https://sandbox.troqpay.com/v1`.
+
+      In the sandbox:
+
+      - A new account is approved at once, and all its receiving details are active, with test numbers.
+      - Pix and SPEI deposits pay themselves and complete in about 10 seconds.
+      - Payouts complete in about 10 seconds and do not wait for approval. USDC sent to a Stellar wallet is a real testnet transaction.
+      - Quotes use the public fee table and fixed test exchange rates.
+      - USDC is a test asset issued by TroqPay on Stellar testnet. It has no value. A wallet outside TroqPay needs a trustline to the asset shown in the USDC receiving details.
+
+      Special values force other outcomes. They work on the cents of an amount, or on a word in the sender's or the recipient's name.
+
+      | Cents | Name contains | Deposit | Payout |
+      | --- | --- | --- | --- |
+      | `.13` | `Fail` | `failed` | `failed` |
+      | `.66` | `Refund` | `refunded` | `completed`, then `refunded` |
+      | `.77` | | `expired` | `expired` |
+      | `.88` | `Review` | `under_review`, then `completed` | `under_review`, then `completed` |
+      | `.99` | | | `awaiting_approval` until you call `approveSandboxPayout` |
+  - name: Collections
+    x-troqpay-phase: later
+    description: |
+      Later phase. Charge your customers with a hosted checkout, for accounts that sell with TroqPay. These operations answer 501 `not_available_yet` until they are released.
+  - name: Earnings
+    x-troqpay-phase: later
+    description: |
+      Later phase. Optional earnings on your USDC balance, with a variable rate. Turning them on or off needs the account owner's approval in the TroqPay app. These operations answer 501 `not_available_yet` until they are released.
+paths:
+  /account:
+    get:
+      operationId: getAccount
+      summary: Get the account
+      description: Returns the account that owns the API key, with what its profile allows it to add, receive and send.
+      tags:
+        - Account
+      security:
+        - bearerAuth:
+            - read
+      responses:
+        "200":
+          description: The account.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /balances:
+    get:
+      operationId: listBalances
+      summary: List balances
+      description: Returns the account balances. Every account has a USDC balance. A BRL balance shows up only for accounts with an active account in reais.
+      tags:
+        - Balances
+      security:
+        - bearerAuth:
+            - read
+      responses:
+        "200":
+          description: The balances.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BalanceList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /transactions:
+    get:
+      operationId: listTransactions
+      summary: List transactions
+      description: Returns the statement, newest first. The TroqPay fee of a movement is its own line, right after the movement, with `feeOf` pointing to it.
+      tags:
+        - Transactions
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: type
+          in: query
+          description: Only transactions of this type.
+          schema:
+            $ref: "#/components/schemas/TransactionType"
+        - name: currency
+          in: query
+          description: Only transactions in this currency.
+          schema:
+            type: string
+            enum:
+              - USDC
+              - BRL
+      responses:
+        "200":
+          description: A page of transactions.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /transactions/{transactionId}:
+    get:
+      operationId: getTransaction
+      summary: Get a transaction
+      description: Returns one line of the statement.
+      tags:
+        - Transactions
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/TransactionId"
+      responses:
+        "200":
+          description: The transaction.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Transaction"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /transactions/{transactionId}/receipt:
+    get:
+      operationId: getTransactionReceipt
+      summary: Download a receipt
+      description: Returns the receipt of a transaction as a PDF. Available when the transaction has `receiptAvailable` set to `true`.
+      tags:
+        - Transactions
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/TransactionId"
+      responses:
+        "200":
+          description: The receipt.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /statements:
+    get:
+      operationId: getStatement
+      summary: Download a statement
+      description: Returns the statement of a period as a PDF or a spreadsheet, like the export in the TroqPay app.
+      tags:
+        - Statements
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: First day of the period.
+          schema:
+            type: string
+            format: date
+          example: "2026-12-01"
+        - name: to
+          in: query
+          required: true
+          description: Last day of the period.
+          schema:
+            type: string
+            format: date
+          example: "2026-12-31"
+        - name: format
+          in: query
+          description: "`pdf` or `xlsx`."
+          schema:
+            type: string
+            enum:
+              - pdf
+              - xlsx
+            default: pdf
+        - name: currency
+          in: query
+          description: The balance the statement covers.
+          schema:
+            type: string
+            enum:
+              - USDC
+              - BRL
+            default: USDC
+      responses:
+        "200":
+          description: The statement.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /receiving-details:
+    get:
+      operationId: listReceivingDetails
+      summary: List receiving details
+      description: |
+        Returns one entry per currency, in the order the TroqPay app shows them under Receive. An entry with status `active` and method `account_details` has details you can share. Mexican pesos come in by deposit: create a deposit to get the CLABE and the exact amount.
+      tags:
+        - Receiving details
+      security:
+        - bearerAuth:
+            - read
+      responses:
+        "200":
+          description: The receiving details.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceivingDetailList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /deposits:
+    post:
+      operationId: createDeposit
+      summary: Create a deposit
+      description: |
+        Starts adding money from a bank account in the account holder's name, like Add money in the TroqPay app.
+
+        - `pix`: reais by Pix. The Pix must come from a bank account with the holder's CPF or CNPJ. The response has the Pix code to pay.
+        - `spei`: pesos by SPEI, from a bank account in Mexico in the holder's name. Send that account's CLABE in `payerClabe`. The response has the CLABE, the beneficiary and the exact amount to transfer.
+
+        TroqPay does not credit a payment from someone else. Send the `quoteId` of a deposit quote to keep the quoted amounts.
+      tags:
+        - Deposits
+      security:
+        - bearerAuth:
+            - deposits:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DepositCreate"
+            examples:
+              pix:
+                summary: Reais by Pix
+                value:
+                  rail: pix
+                  amount: "500.00"
+                  quoteId: quo_2d7e9a1c5b3f8e4a
+                  metadata:
+                    orderId: "1001"
+              spei:
+                summary: Pesos by SPEI
+                value:
+                  rail: spei
+                  amount: "1000.00"
+                  payerClabe: "002180012345678906"
+      responses:
+        "201":
+          description: The deposit, waiting for your payment.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deposit"
+              example:
+                id: dep_8f2c1e7a9b4d6c3e
+                livemode: false
+                status: awaiting_payment
+                rail: pix
+                currency: BRL
+                amount: "500.00"
+                fee:
+                  percent: "1.49"
+                  fixed: "0.00"
+                  total: "7.45"
+                  currency: BRL
+                rate: "5.50"
+                creditedAmount: "89.55"
+                sender: null
+                instructions:
+                  rail: pix
+                  currency: BRL
+                  amount: "500.00"
+                  pixCode: 00020101021226850014br.gov.bcb.pix2563qr.example.com/v2/9d36b84fc70b478fb95c12729b90ca255204000053039865406500.005802BR5921RECEIVING INSTITUTION6009SAO PAULO62070503***6304A1B2
+                  expiresAt: "2026-12-09T12:30:00Z"
+                  beneficiary:
+                    name: Receiving institution
+                    document: 12.345.678/0001-95
+                stellarTxHash: null
+                quoteId: quo_2d7e9a1c5b3f8e4a
+                metadata:
+                  orderId: "1001"
+                expiresAt: "2026-12-09T12:30:00Z"
+                createdAt: "2026-12-09T12:00:00Z"
+                completedAt: null
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    get:
+      operationId: listDeposits
+      summary: List deposits
+      description: Returns all money coming in, newest first.
+      tags:
+        - Deposits
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: status
+          in: query
+          description: Only deposits with this status.
+          schema:
+            $ref: "#/components/schemas/DepositStatus"
+        - name: rail
+          in: query
+          description: Only deposits that came by this payment method.
+          schema:
+            $ref: "#/components/schemas/DepositRail"
+      responses:
+        "200":
+          description: A page of deposits.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DepositList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /deposits/{depositId}:
+    get:
+      operationId: getDeposit
+      summary: Get a deposit
+      description: Returns one deposit.
+      tags:
+        - Deposits
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/DepositId"
+      responses:
+        "200":
+          description: The deposit.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deposit"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /quotes:
+    post:
+      operationId: createQuote
+      summary: Create a quote
+      description: |
+        Prices money in or out with the public fee table.
+
+        - `deposit`: how much USDC a Pix or SPEI deposit of `sourceAmount` adds to your balance.
+        - `payout`: what a recipient gets. Bank and Pix payouts are quoted by `sourceAmount`, the USDC that leaves your balance; the fee comes out of it. USDC sent to a Stellar wallet is quoted by `targetAmount`, the USDC the wallet receives; the fee is added on top.
+
+        A quote is valid until `expiresAt`. TroqPay rounds a USDC amount down to the precision the payment method takes, and the quote shows the amount it used.
+      tags:
+        - Quotes
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QuoteCreate"
+            examples:
+              depositPix:
+                summary: Pix deposit of BRL 500
+                value:
+                  type: deposit
+                  rail: pix
+                  sourceAmount: "500.00"
+              payoutSpei:
+                summary: Pay a recipient in Mexico
+                value:
+                  type: payout
+                  recipientId: rcp_4b9d2f7a1c6e3b8d
+                  sourceAmount: "89.55"
+              payoutStellar:
+                summary: Send 5 USDC to a Stellar wallet
+                value:
+                  type: payout
+                  recipientId: rcp_1e6a3c9f7b2d5e8a
+                  targetAmount: "5.00"
+      responses:
+        "201":
+          description: The quote.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quote"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /recipients:
+    post:
+      operationId: createRecipient
+      summary: Create a recipient
+      description: |
+        Saves a person or company you pay. The fields depend on `type`. A Stellar wallet is checked before it is saved: it must exist and hold a USDC trustline, and a wallet that asks for a memo needs one.
+      tags:
+        - Recipients
+      security:
+        - bearerAuth:
+            - recipients:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecipientCreate"
+            examples:
+              pixKey:
+                summary: Pix by key
+                value:
+                  type: pix
+                  name: Maria Silva
+                  relationship: person
+                  pixKey:
+                    type: cpf
+                    key: 123.456.789-09
+              pixBankAccount:
+                summary: Pix by branch and account
+                value:
+                  type: pix
+                  name: Maria Silva
+                  relationship: person
+                  document: "12345678909"
+                  bankAccount:
+                    bankIspb: "00000000"
+                    branch: "0001"
+                    accountNumber: "123456"
+                    accountType: checking
+              spei:
+                summary: SPEI in Mexico
+                value:
+                  type: spei
+                  name: Luis Pérez
+                  relationship: person
+                  clabe: "012180001183597198"
+              ach:
+                summary: ACH in the United States
+                value:
+                  type: ach
+                  name: John Smith
+                  relationship: person
+                  accountNumber: "123456789"
+                  routingNumber: "021000021"
+                  bankName: Example Bank
+                  address:
+                    line1: 1 Main Street
+                    city: New York
+                    state: NY
+                    postalCode: "10001"
+                    country: US
+              wire:
+                summary: Wire in the United States
+                value:
+                  type: wire
+                  name: Example Supplies Inc
+                  relationship: business
+                  accountNumber: "987654321"
+                  routingNumber: "026009593"
+                  bankName: Example Bank
+                  address:
+                    line1: 500 Market Street
+                    city: San Francisco
+                    state: CA
+                    postalCode: "94105"
+                    country: US
+              swift:
+                summary: SWIFT, paid in US dollars
+                value:
+                  type: swift
+                  name: Example Trading Ltd
+                  relationship: business
+                  country: GB
+                  accountNumber: GB33BUKB20201555555555
+                  bic: EXMPGB2L
+                  bankName: Example Bank
+                  address:
+                    line1: 10 Example Road
+                    city: London
+                    state: London
+                    postalCode: EC1A 1BB
+                    country: GB
+                  bankAddress:
+                    line1: 1 Bank Street
+                    city: London
+                    state: London
+                    postalCode: E14 5AB
+                    country: GB
+              sepa:
+                summary: SEPA in Europe
+                value:
+                  type: sepa
+                  name: Jean Dupont
+                  relationship: person
+                  country: DE
+                  iban: DE89370400440532013000
+                  bic: EXMPDEFFXXX
+                  bankName: Example Bank
+              arTransfer:
+                summary: Bank transfer in Argentina
+                value:
+                  type: ar_transfer
+                  name: Sofía Gómez
+                  relationship: person
+                  cbu: "2850590940090418135201"
+              stellar:
+                summary: USDC to a Stellar wallet
+                value:
+                  type: stellar
+                  name: Luis wallet
+                  relationship: person
+                  address: GDTR2EQXV4A74BSP3F4XVZLJEW6FEPDDDDMREUS5N25P7L7HIA5F3IJB
+                  memo:
+                    type: id
+                    value: "4271"
+      responses:
+        "201":
+          description: The recipient.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipient"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    get:
+      operationId: listRecipients
+      summary: List recipients
+      description: Returns your saved recipients, newest first.
+      tags:
+        - Recipients
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - name: type
+          in: query
+          description: Only recipients of this type.
+          schema:
+            $ref: "#/components/schemas/RecipientType"
+      responses:
+        "200":
+          description: A page of recipients.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecipientList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /recipients/{recipientId}:
+    get:
+      operationId: getRecipient
+      summary: Get a recipient
+      description: Returns one recipient.
+      tags:
+        - Recipients
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/RecipientId"
+      responses:
+        "200":
+          description: The recipient.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Recipient"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteRecipient
+      summary: Delete a recipient
+      description: Removes a recipient. Payouts already created keep going.
+      tags:
+        - Recipients
+      security:
+        - bearerAuth:
+            - recipients:write
+      parameters:
+        - $ref: "#/components/parameters/RecipientId"
+      responses:
+        "200":
+          description: The recipient was deleted.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeletedObject"
+              example:
+                id: rcp_4b9d2f7a1c6e3b8d
+                deleted: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /payouts:
+    post:
+      operationId: createPayout
+      summary: Create a payout
+      description: |
+        Pays a recipient from your USDC balance. Send a `quoteId`, or a `recipientId` with `sourceAmount` (bank and Pix) or `targetAmount` (USDC to a Stellar wallet), and TroqPay quotes it for you.
+
+        In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing`.
+
+        A bank or Pix payment to someone else needs a `purpose`. A payment to an account TroqPay verified as the holder's own does not.
+      tags:
+        - Payouts
+      security:
+        - bearerAuth:
+            - payouts:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyRequired"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayoutCreate"
+            examples:
+              fromQuote:
+                summary: Pay a quote
+                value:
+                  quoteId: quo_9e3b7d1a5c2f8b4e
+                  recipientId: rcp_4b9d2f7a1c6e3b8d
+                  purpose: other_services
+                  metadata:
+                    orderId: "1001"
+              byAmount:
+                summary: Quote and pay in one call
+                value:
+                  recipientId: rcp_4b9d2f7a1c6e3b8d
+                  sourceAmount: "89.55"
+                  purpose: other_services
+              stellar:
+                summary: Send 5 USDC to a Stellar wallet
+                value:
+                  recipientId: rcp_1e6a3c9f7b2d5e8a
+                  targetAmount: "5.00"
+      responses:
+        "201":
+          description: The payout.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+              examples:
+                production:
+                  summary: Production, waiting for approval
+                  value:
+                    id: po_6c2a9e4f1b8d3a7e
+                    livemode: true
+                    status: awaiting_approval
+                    recipientId: rcp_4b9d2f7a1c6e3b8d
+                    rail: spei
+                    quoteId: quo_9e3b7d1a5c2f8b4e
+                    sourceAmount: "89.55"
+                    sourceCurrency: USDC
+                    targetAmount: "1551.96"
+                    targetCurrency: MXN
+                    rate: "18.00"
+                    fee:
+                      percent: "1.49"
+                      fixed: "2.00"
+                      total: "3.33"
+                      currency: USDC
+                    purpose: other_services
+                    approvalUrl: https://app.troqpay.com/account/send?payment=po_6c2a9e4f1b8d3a7e
+                    stellarTxHash: null
+                    failure: null
+                    metadata:
+                      orderId: "1001"
+                    expiresAt: "2026-12-09T12:16:00Z"
+                    createdAt: "2026-12-09T12:01:00Z"
+                    updatedAt: "2026-12-09T12:01:00Z"
+                    completedAt: null
+                sandbox:
+                  summary: Sandbox, already on its way
+                  value:
+                    id: po_6c2a9e4f1b8d3a7e
+                    livemode: false
+                    status: processing
+                    recipientId: rcp_4b9d2f7a1c6e3b8d
+                    rail: spei
+                    quoteId: quo_9e3b7d1a5c2f8b4e
+                    sourceAmount: "89.55"
+                    sourceCurrency: USDC
+                    targetAmount: "1551.96"
+                    targetCurrency: MXN
+                    rate: "18.00"
+                    fee:
+                      percent: "1.49"
+                      fixed: "2.00"
+                      total: "3.33"
+                      currency: USDC
+                    purpose: other_services
+                    approvalUrl: null
+                    stellarTxHash: null
+                    failure: null
+                    metadata:
+                      orderId: "1001"
+                    expiresAt: null
+                    createdAt: "2026-12-09T12:01:00Z"
+                    updatedAt: "2026-12-09T12:01:00Z"
+                    completedAt: null
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+    get:
+      operationId: listPayouts
+      summary: List payouts
+      description: Returns your payouts, newest first.
+      tags:
+        - Payouts
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: status
+          in: query
+          description: Only payouts with this status.
+          schema:
+            $ref: "#/components/schemas/PayoutStatus"
+        - name: recipientId
+          in: query
+          description: Only payouts to this recipient.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: A page of payouts.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PayoutList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /payouts/{payoutId}:
+    get:
+      operationId: getPayout
+      summary: Get a payout
+      description: Returns one payout.
+      tags:
+        - Payouts
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/PayoutId"
+      responses:
+        "200":
+          description: The payout.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /payouts/{payoutId}/cancel:
+    post:
+      operationId: cancelPayout
+      summary: Cancel a payout
+      description: Cancels a payout that still waits for approval. A payout already approved cannot be cancelled.
+      tags:
+        - Payouts
+      security:
+        - bearerAuth:
+            - payouts:write
+      parameters:
+        - $ref: "#/components/parameters/PayoutId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: The cancelled payout.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /webhook-endpoints:
+    post:
+      operationId: createWebhookEndpoint
+      summary: Create a webhook endpoint
+      description: Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - webhooks:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookEndpointCreate"
+            example:
+              url: https://example.com/troqpay/webhooks
+              events:
+                - deposit.completed
+                - payout.awaiting_approval
+                - payout.completed
+                - payout.failed
+              description: Order system
+      responses:
+        "201":
+          description: The webhook endpoint, with its secret.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpointWithSecret"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      operationId: listWebhookEndpoints
+      summary: List webhook endpoints
+      description: Returns your webhook endpoints, without their secrets.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of webhook endpoints.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpointList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /webhook-endpoints/{webhookEndpointId}:
+    get:
+      operationId: getWebhookEndpoint
+      summary: Get a webhook endpoint
+      description: Returns one webhook endpoint, without its secret.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/WebhookEndpointId"
+      responses:
+        "200":
+          description: The webhook endpoint.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    patch:
+      operationId: updateWebhookEndpoint
+      summary: Update a webhook endpoint
+      description: Changes the URL, the events, the description, or turns the endpoint on or off.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - webhooks:write
+      parameters:
+        - $ref: "#/components/parameters/WebhookEndpointId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookEndpointUpdate"
+            example:
+              enabled: false
+      responses:
+        "200":
+          description: The updated webhook endpoint.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookEndpoint"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      operationId: deleteWebhookEndpoint
+      summary: Delete a webhook endpoint
+      description: Removes the endpoint. TroqPay stops sending events to it.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - webhooks:write
+      parameters:
+        - $ref: "#/components/parameters/WebhookEndpointId"
+      responses:
+        "200":
+          description: The webhook endpoint was deleted.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeletedObject"
+              example:
+                id: we_3c8a1f6d9b2e5c7a
+                deleted: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /webhook-endpoints/{webhookEndpointId}/rotate-secret:
+    post:
+      operationId: rotateWebhookEndpointSecret
+      summary: Rotate the signing secret
+      description: Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
+      tags:
+        - Webhook endpoints
+      security:
+        - bearerAuth:
+            - webhooks:write
+      parameters:
+        - $ref: "#/components/parameters/WebhookEndpointId"
+      responses:
+        "200":
+          description: The webhook endpoint, with its new secret.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotatedWebhookEndpoint"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /events:
+    get:
+      operationId: listEvents
+      summary: List events
+      description: Returns events, newest first.
+      tags:
+        - Events
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - name: type
+          in: query
+          description: Only events of this type.
+          schema:
+            $ref: "#/components/schemas/EventType"
+        - name: resourceId
+          in: query
+          description: Only events about this deposit or payout.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: A page of events.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /events/{eventId}:
+    get:
+      operationId: getEvent
+      summary: Get an event
+      description: Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
+      tags:
+        - Events
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+      responses:
+        "200":
+          description: The event with its deliveries.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /events/{eventId}/resend:
+    post:
+      operationId: resendEvent
+      summary: Resend an event
+      description: Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
+      tags:
+        - Events
+      security:
+        - bearerAuth:
+            - webhooks:write
+      parameters:
+        - $ref: "#/components/parameters/EventId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResendEventRequest"
+            example:
+              endpointId: we_3c8a1f6d9b2e5c7a
+      responses:
+        "202":
+          description: The new deliveries were queued.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventDetail"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /sandbox/accounts:
+    post:
+      operationId: createSandboxAccount
+      summary: Create a sandbox account
+      description: |
+        Sandbox only. Creates an approved test account and its first API key, with every scope. No key is needed to call it. The key is shown only once, in this response.
+      tags:
+        - Sandbox
+      x-troqpay-environment: sandbox
+      servers:
+        - url: https://sandbox.troqpay.com/v1
+          description: Sandbox only.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxAccountCreate"
+            example:
+              email: dev@example.com
+              type: business
+              name: Acme Ltda
+              country: BR
+      responses:
+        "201":
+          description: The account and its API key.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxAccountCreated"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /sandbox/incoming-payments:
+    post:
+      operationId: createSandboxIncomingPayment
+      summary: Simulate an incoming payment
+      description: |
+        Sandbox only. Simulates money arriving at your receiving details: dollars by ACH, wire or SWIFT, euros by SEPA, reais by Pix to the account in reais, or USDC from a Stellar wallet. Creates a deposit that completes in about 10 seconds. The special values of the Sandbox tag apply to `amount` and `senderName`.
+      tags:
+        - Sandbox
+      x-troqpay-environment: sandbox
+      servers:
+        - url: https://sandbox.troqpay.com/v1
+          description: Sandbox only.
+      security:
+        - bearerAuth:
+            - deposits:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxIncomingPaymentCreate"
+            example:
+              currency: USD
+              rail: ach
+              amount: "200.00"
+              senderName: Example Customer LLC
+      responses:
+        "201":
+          description: The deposit for the simulated payment.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Deposit"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /sandbox/payouts/{payoutId}/approve:
+    post:
+      operationId: approveSandboxPayout
+      summary: Approve a sandbox payout
+      description: |
+        Sandbox only. Approves a payout in `awaiting_approval`. In production, the account owner approves the payment in the TroqPay app instead. In the sandbox, only payouts with an amount ending in `.99` wait for approval.
+      tags:
+        - Sandbox
+      x-troqpay-environment: sandbox
+      servers:
+        - url: https://sandbox.troqpay.com/v1
+          description: Sandbox only.
+      security:
+        - bearerAuth:
+            - payouts:write
+      parameters:
+        - $ref: "#/components/parameters/PayoutId"
+      responses:
+        "200":
+          description: The approved payout.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payout"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /collections:
+    post:
+      operationId: createCollection
+      summary: Create a collection
+      description: Later phase. Charges a customer through a hosted checkout. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Collections
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - collections:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CollectionCreate"
+      responses:
+        "201":
+          description: The collection.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+    get:
+      operationId: listCollections
+      summary: List collections
+      description: Later phase. Returns your collections. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Collections
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of collections.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectionList"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+  /collections/{collectionId}:
+    get:
+      operationId: getCollection
+      summary: Get a collection
+      description: Later phase. Returns one collection. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Collections
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - read
+      parameters:
+        - $ref: "#/components/parameters/CollectionId"
+      responses:
+        "200":
+          description: The collection.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+  /collections/{collectionId}/cancel:
+    post:
+      operationId: cancelCollection
+      summary: Cancel a collection
+      description: Later phase. Cancels a collection that was not paid. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Collections
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - collections:write
+      parameters:
+        - $ref: "#/components/parameters/CollectionId"
+      responses:
+        "200":
+          description: The cancelled collection.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+  /earnings:
+    get:
+      operationId: getEarnings
+      summary: Get earnings
+      description: Later phase. Returns whether earnings are on, the USDC in earnings and how much it earned. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Earnings
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - read
+      responses:
+        "200":
+          description: The earnings.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Earnings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+  /earnings/enable:
+    post:
+      operationId: enableEarnings
+      summary: Turn earnings on
+      description: Later phase. Asks to turn earnings on. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Earnings
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - earnings:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          description: The change waits for the account owner's approval.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EarningsChange"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+  /earnings/disable:
+    post:
+      operationId: disableEarnings
+      summary: Turn earnings off
+      description: Later phase. Asks to take all USDC out of earnings and turn them off. The account owner approves it in the TroqPay app. Answers 501 `not_available_yet` until it is released.
+      tags:
+        - Earnings
+      x-troqpay-phase: later
+      security:
+        - bearerAuth:
+            - earnings:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "202":
+          description: The change waits for the account owner's approval.
+          headers:
+            Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EarningsChange"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "501":
+          $ref: "#/components/responses/NotAvailableYet"
+webhooks:
+  deposit.created:
+    post:
+      operationId: depositCreatedWebhook
+      summary: deposit.created
+      description: A deposit was created, by you or by money arriving at your receiving details.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.created
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  deposit.under_review:
+    post:
+      operationId: depositUnderReviewWebhook
+      summary: deposit.under_review
+      description: A deposit is being reviewed.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.under_review
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  deposit.completed:
+    post:
+      operationId: depositCompletedWebhook
+      summary: deposit.completed
+      description: A deposit completed. Its USDC is in your balance.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.completed
+            example:
+              id: evt_5f3a9c2e8b7d4a1f6e0c9b2a
+              type: deposit.completed
+              createdAt: "2026-12-09T12:00:10Z"
+              livemode: false
+              data:
+                deposit:
+                  id: dep_8f2c1e7a9b4d6c3e
+                  livemode: false
+                  status: completed
+                  rail: pix
+                  currency: BRL
+                  amount: "500.00"
+                  fee:
+                    percent: "1.49"
+                    fixed: "0.00"
+                    total: "7.45"
+                    currency: BRL
+                  rate: "5.50"
+                  creditedAmount: "89.55"
+                  sender:
+                    name: Ana Souza
+                    accountMask: null
+                    stellarAddress: null
+                    memo: null
+                  instructions: null
+                  stellarTxHash: 2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941
+                  quoteId: quo_2d7e9a1c5b3f8e4a
+                  metadata:
+                    orderId: "1001"
+                  expiresAt: "2026-12-09T12:30:00Z"
+                  createdAt: "2026-12-09T12:00:00Z"
+                  completedAt: "2026-12-09T12:00:10Z"
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  deposit.failed:
+    post:
+      operationId: depositFailedWebhook
+      summary: deposit.failed
+      description: A deposit failed. Nothing was added to your balance.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.failed
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  deposit.refunded:
+    post:
+      operationId: depositRefundedWebhook
+      summary: deposit.refunded
+      description: A deposit was returned to whoever paid it.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.refunded
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  deposit.expired:
+    post:
+      operationId: depositExpiredWebhook
+      summary: deposit.expired
+      description: A deposit was not paid in time.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/DepositEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: deposit.expired
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.created:
+    post:
+      operationId: payoutCreatedWebhook
+      summary: payout.created
+      description: A payout was created.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.created
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.awaiting_approval:
+    post:
+      operationId: payoutAwaitingApprovalWebhook
+      summary: payout.awaiting_approval
+      description: A payout waits until the account owner approves the payment in the TroqPay app.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.awaiting_approval
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.processing:
+    post:
+      operationId: payoutProcessingWebhook
+      summary: payout.processing
+      description: A payout is on its way.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.processing
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.under_review:
+    post:
+      operationId: payoutUnderReviewWebhook
+      summary: payout.under_review
+      description: A payout is being reviewed.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.under_review
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.completed:
+    post:
+      operationId: payoutCompletedWebhook
+      summary: payout.completed
+      description: A payout reached the recipient.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.completed
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.failed:
+    post:
+      operationId: payoutFailedWebhook
+      summary: payout.failed
+      description: A payout did not reach the recipient. The amount returns to your balance.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.failed
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.refunded:
+    post:
+      operationId: payoutRefundedWebhook
+      summary: payout.refunded
+      description: A payout reached the recipient's bank and came back. The amount returns to your balance.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.refunded
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.cancelled:
+    post:
+      operationId: payoutCancelledWebhook
+      summary: payout.cancelled
+      description: A payout was cancelled before approval.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.cancelled
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+  payout.expired:
+    post:
+      operationId: payoutExpiredWebhook
+      summary: payout.expired
+      description: A payout was not approved in time.
+      tags:
+        - Webhooks
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TroqPaySignature"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/PayoutEvent"
+                - type: object
+                  properties:
+                    type:
+                      const: payout.expired
+      responses:
+        2XX:
+          $ref: "#/components/responses/WebhookAccepted"
+        4XX:
+          $ref: "#/components/responses/WebhookFailed"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: TroqPay API key
+      description: |
+        Your API key: `tpk_live_...` in production or `tpk_test_...` in the sandbox. Each operation lists the scope the key needs.
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      description: How many items to return.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      description: The `nextCursor` of the previous page.
+      schema:
+        type: string
+        maxLength: 200
+    From:
+      name: from
+      in: query
+      description: Only items created at or after this time.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      description: Only items created before this time.
+      schema:
+        type: string
+        format: date-time
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: A unique key for this request, such as your order ID. A retry with the same key and body returns the first response.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Required. A unique key for this payout, such as your order ID. A retry with the same key and body returns the first response and never pays twice.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    TransactionId:
+      name: transactionId
+      in: path
+      required: true
+      description: The transaction ID, `txn_...`.
+      schema:
+        type: string
+    DepositId:
+      name: depositId
+      in: path
+      required: true
+      description: The deposit ID, `dep_...`.
+      schema:
+        type: string
+    RecipientId:
+      name: recipientId
+      in: path
+      required: true
+      description: The recipient ID, `rcp_...`.
+      schema:
+        type: string
+    PayoutId:
+      name: payoutId
+      in: path
+      required: true
+      description: The payout ID, `po_...`.
+      schema:
+        type: string
+    WebhookEndpointId:
+      name: webhookEndpointId
+      in: path
+      required: true
+      description: The webhook endpoint ID, `we_...`.
+      schema:
+        type: string
+    EventId:
+      name: eventId
+      in: path
+      required: true
+      description: The event ID, `evt_...`.
+      schema:
+        type: string
+    CollectionId:
+      name: collectionId
+      in: path
+      required: true
+      description: The collection ID, `col_...`.
+      schema:
+        type: string
+    TroqPaySignature:
+      name: TroqPay-Signature
+      in: header
+      required: true
+      description: "`t=<unix seconds>,v1=<hex>`. After a secret rotation, the header carries two `v1` values for 24 hours. See the Webhooks tag for how to verify it."
+      schema:
+        type: string
+        pattern: "^t=\\d+(,v1=[0-9a-f]{64})+$"
+      example: t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368
+  headers:
+    RequestId:
+      description: Identifies the request. Include it when you contact support.
+      schema:
+        type: string
+      example: req_7f3c2a1b9e8d4c6a
+    IdempotentReplayed:
+      description: "`true` when this response repeats an earlier request with the same `Idempotency-Key`."
+      schema:
+        type: string
+        enum:
+          - "true"
+    RetryAfter:
+      description: Seconds to wait before you try again.
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    BadRequest:
+      description: The request is not valid. `details` lists each field with a problem.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: validation_error
+              code: invalid_request
+              message: The request has invalid fields.
+              requestId: req_7f3c2a1b9e8d4c6a
+              details:
+                - field: clabe
+                  code: invalid_clabe
+                  message: The CLABE check digit does not match.
+    Unauthorized:
+      description: The API key is missing, wrong, expired or revoked.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: auth_error
+              code: invalid_api_key
+              message: The API key is not valid.
+              requestId: req_7f3c2a1b9e8d4c6a
+    Forbidden:
+      description: The API key does not have the scope this operation needs, or the account cannot do it now.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: auth_error
+              code: missing_scope
+              message: This API key does not have the payouts:write scope.
+              requestId: req_7f3c2a1b9e8d4c6a
+    NotFound:
+      description: Nothing with this ID exists in this account.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: not_found_error
+              code: resource_not_found
+              message: No payout with this ID.
+              requestId: req_7f3c2a1b9e8d4c6a
+    Conflict:
+      description: The request conflicts with an earlier one or with the current state.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: conflict_error
+              code: idempotency_key_reused
+              message: This Idempotency-Key was used with a different request.
+              requestId: req_7f3c2a1b9e8d4c6a
+    UnprocessableEntity:
+      description: The request is valid but cannot be done, for example because the balance is too low.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: business_error
+              code: insufficient_balance
+              message: The USDC balance is too low for this payout.
+              requestId: req_7f3c2a1b9e8d4c6a
+    TooManyRequests:
+      description: Too many requests. Wait the seconds in `Retry-After`, then try again.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: rate_limit_error
+              code: rate_limited
+              message: Too many requests. Try again later.
+              requestId: req_7f3c2a1b9e8d4c6a
+    InternalError:
+      description: Something went wrong on our side.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: internal_error
+              code: internal_error
+              message: Something went wrong. Try again later.
+              requestId: req_7f3c2a1b9e8d4c6a
+    NotAvailableYet:
+      description: This operation belongs to a later phase and is not available yet.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: business_error
+              code: not_available_yet
+              message: This operation is not available yet.
+              requestId: req_7f3c2a1b9e8d4c6a
+    ServiceUnavailable:
+      description: A payment network did not answer. `retryable` says whether the same request can work later.
+      headers:
+        Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              type: provider_error
+              code: provider_unavailable
+              message: The payment network did not answer. Try again later.
+              requestId: req_7f3c2a1b9e8d4c6a
+              retryable: true
+    WebhookAccepted:
+      description: Any 2xx status, within 5 seconds, acknowledges the delivery.
+    WebhookFailed:
+      description: Any other status, or no answer in time, is a failure. TroqPay tries again later.
+  schemas:
+    DecimalAmount:
+      type: string
+      pattern: "^\\d+(\\.\\d{1,7})?$"
+      description: A decimal amount as a string. USDC amounts have up to 7 decimal places.
+      examples:
+        - "89.55"
+    FiatAmount:
+      type: string
+      pattern: "^\\d+(\\.\\d{1,2})?$"
+      description: An amount in a local currency, with up to 2 decimal places.
+      examples:
+        - "500.00"
+    CountryCode:
+      type: string
+      pattern: "^[A-Z]{2}$"
+      description: ISO 3166-1 alpha-2 country code.
+      examples:
+        - MX
+    Currency:
+      type: string
+      enum:
+        - USDC
+        - USD
+        - EUR
+        - BRL
+        - MXN
+        - ARS
+    Livemode:
+      type: boolean
+      description: "`true` in production, `false` in the sandbox."
+    Timestamp:
+      type: string
+      format: date-time
+      examples:
+        - "2026-12-09T12:00:00Z"
+    NullableTimestamp:
+      type:
+        - string
+        - "null"
+      format: date-time
+    Metadata:
+      type: object
+      description: Your own key-value pairs. TroqPay stores them and returns them. They never reach a bank or a recipient.
+      maxProperties: 20
+      propertyNames:
+        maxLength: 40
+      additionalProperties:
+        type: string
+        maxLength: 500
+      examples:
+        - orderId: "1001"
+    Money:
+      type: object
+      required:
+        - amount
+        - currency
+      properties:
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        currency:
+          $ref: "#/components/schemas/Currency"
+    Fee:
+      type: object
+      description: The TroqPay fee. `total` is `percent` of the amount plus `fixed`, or the minimum fee of the payment method when that is higher. All in `currency`.
+      required:
+        - percent
+        - fixed
+        - total
+        - currency
+      properties:
+        percent:
+          type: string
+          description: The percentage part, like `1.49` for 1.49%.
+          examples:
+            - "1.49"
+        fixed:
+          type: string
+          description: The fixed part, in `currency`.
+          examples:
+            - "2.00"
+        total:
+          type: string
+          description: The whole fee, in `currency`.
+          examples:
+            - "3.33"
+        currency:
+          $ref: "#/components/schemas/Currency"
+    RailFee:
+      type: object
+      description: The TroqPay fee to receive by this payment method. The fixed part is in `currency`.
+      required:
+        - percent
+        - fixed
+        - currency
+      properties:
+        percent:
+          type: string
+          examples:
+            - "1.49"
+        fixed:
+          type: string
+          examples:
+            - "1.00"
+        currency:
+          $ref: "#/components/schemas/Currency"
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorBody"
+    ErrorBody:
+      type: object
+      required:
+        - type
+        - code
+        - message
+        - requestId
+      properties:
+        type:
+          type: string
+          enum:
+            - auth_error
+            - validation_error
+            - business_error
+            - not_found_error
+            - conflict_error
+            - provider_error
+            - rate_limit_error
+            - internal_error
+        code:
+          type: string
+          description: |
+            A stable code for your logic. Codes include `invalid_api_key`, `missing_scope`, `account_restricted`, `invalid_request`, `resource_not_found`, `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `rail_not_available`, `purpose_required`, `recipient_missing_trustline`, `recipient_account_not_found`, `recipient_memo_required`, `idempotency_key_reused`, `idempotency_in_progress`, `payout_not_cancellable`, `receipt_not_available`, `provider_unavailable`, `rate_limited` and `not_available_yet`.
+        message:
+          type: string
+          description: A message for people. It can change, so do not parse it.
+        requestId:
+          type: string
+        details:
+          type: array
+          description: The fields with problems, on validation errors.
+          items:
+            $ref: "#/components/schemas/ValidationIssue"
+        retryable:
+          type: boolean
+          description: On provider errors, whether the same request can work later.
+        amountRange:
+          type: object
+          description: When an amount is outside what the payment method takes, the range it takes.
+          required:
+            - minAmount
+            - maxAmount
+            - currency
+          properties:
+            minAmount:
+              type: string
+            maxAmount:
+              type: string
+            currency:
+              $ref: "#/components/schemas/Currency"
+    ValidationIssue:
+      type: object
+      required:
+        - field
+        - code
+        - message
+      properties:
+        field:
+          type: string
+          description: The path of the field, like `address.postalCode`. Empty for the whole body.
+        code:
+          type: string
+        message:
+          type: string
+    Account:
+      type: object
+      required:
+        - id
+        - livemode
+        - type
+        - name
+        - country
+        - status
+        - capabilities
+        - createdAt
+      properties:
+        id:
+          type: string
+          examples:
+            - acc_7d3f9b2a6c1e4d8f
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        type:
+          type: string
+          enum:
+            - business
+            - personal
+        name:
+          type: string
+          description: The account holder's name.
+        country:
+          $ref: "#/components/schemas/CountryCode"
+        status:
+          type: string
+          enum:
+            - active
+            - restricted
+            - suspended
+          description: |
+            - `active`: the account works normally.
+            - `restricted`: read only for now. Money cannot move.
+            - `suspended`: the account is suspended.
+        capabilities:
+          $ref: "#/components/schemas/AccountCapabilities"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+      example:
+        id: acc_7d3f9b2a6c1e4d8f
+        livemode: false
+        type: business
+        name: Acme Ltda
+        country: BR
+        status: active
+        capabilities:
+          deposits:
+            - pix
+            - spei
+          receive:
+            - USDC
+            - USD
+            - EUR
+          payouts:
+            - pix
+            - spei
+            - ach
+            - wire
+            - swift
+            - sepa
+            - ar_transfer
+            - stellar
+        createdAt: "2026-12-09T11:58:00Z"
+    AccountCapabilities:
+      type: object
+      description: What this account's profile allows today.
+      required:
+        - deposits
+        - receive
+        - payouts
+      properties:
+        deposits:
+          type: array
+          description: Ways to add money from a bank account in the holder's name.
+          items:
+            type: string
+            enum:
+              - pix
+              - spei
+        receive:
+          type: array
+          description: Currencies with receiving details you can share.
+          items:
+            type: string
+            enum:
+              - USDC
+              - USD
+              - EUR
+              - BRL
+        payouts:
+          type: array
+          description: Recipient types you can pay.
+          items:
+            $ref: "#/components/schemas/RecipientType"
+    Balance:
+      type: object
+      required:
+        - currency
+        - available
+        - pending
+        - livemode
+      properties:
+        currency:
+          type: string
+          enum:
+            - USDC
+            - BRL
+        available:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: Money you can use now.
+        pending:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: Money on its way in, or held for payouts in progress.
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+    BalanceList:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Balance"
+      example:
+        data:
+          - currency: USDC
+            available: "89.55"
+            pending: "0.00"
+            livemode: false
+    TransactionType:
+      type: string
+      enum:
+        - deposit
+        - payout
+        - fee
+        - refund
+        - earnings
+        - other
+      description: |
+        - `deposit`: money in.
+        - `payout`: money out to a bank account or a Stellar wallet.
+        - `fee`: the TroqPay fee of the movement in `feeOf`.
+        - `refund`: money back to your balance, such as a payout that came back.
+        - `earnings`: money moved into or out of earnings, or earned.
+        - `other`: anything else, such as an adjustment.
+    Transaction:
+      type: object
+      required:
+        - id
+        - livemode
+        - type
+        - direction
+        - amount
+        - currency
+        - status
+        - description
+        - counterparty
+        - resource
+        - feeOf
+        - stellarTxHash
+        - receiptAvailable
+        - createdAt
+      properties:
+        id:
+          type: string
+          examples:
+            - txn_5a8c2e9f1b7d3a6c
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        type:
+          $ref: "#/components/schemas/TransactionType"
+        direction:
+          type: string
+          enum:
+            - credit
+            - debit
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        currency:
+          type: string
+          enum:
+            - USDC
+            - BRL
+        status:
+          type: string
+          enum:
+            - pending
+            - completed
+            - failed
+            - cancelled
+            - reversed
+        description:
+          type: string
+        counterparty:
+          oneOf:
+            - $ref: "#/components/schemas/Counterparty"
+            - type: "null"
+        resource:
+          oneOf:
+            - $ref: "#/components/schemas/TransactionResource"
+            - type: "null"
+        feeOf:
+          type:
+            - string
+            - "null"
+          description: On a fee line, the ID of the transaction the fee belongs to.
+        stellarTxHash:
+          type:
+            - string
+            - "null"
+          description: The Stellar transaction of this movement, when there is one.
+        receiptAvailable:
+          type: boolean
+          description: Whether `getTransactionReceipt` has a receipt for this line.
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+    Counterparty:
+      type: object
+      description: Who sent or received the money, as far as TroqPay knows.
+      properties:
+        name:
+          type:
+            - string
+            - "null"
+        bankName:
+          type:
+            - string
+            - "null"
+        accountMask:
+          type:
+            - string
+            - "null"
+        stellarAddress:
+          type:
+            - string
+            - "null"
+        memo:
+          type:
+            - string
+            - "null"
+    TransactionResource:
+      type: object
+      description: The deposit or payout behind this line.
+      required:
+        - type
+        - id
+      properties:
+        type:
+          type: string
+          enum:
+            - deposit
+            - payout
+        id:
+          type: string
+    TransactionList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+        nextCursor:
+          type:
+            - string
+            - "null"
+      example:
+        data:
+          - id: txn_9d4b7f2a6e1c8b3d
+            livemode: false
+            type: fee
+            direction: debit
+            amount: "1.35"
+            currency: USDC
+            status: completed
+            description: TroqPay fee
+            counterparty: null
+            resource:
+              type: deposit
+              id: dep_8f2c1e7a9b4d6c3e
+            feeOf: txn_5a8c2e9f1b7d3a6c
+            stellarTxHash: null
+            receiptAvailable: false
+            createdAt: "2026-12-09T12:00:10Z"
+          - id: txn_5a8c2e9f1b7d3a6c
+            livemode: false
+            type: deposit
+            direction: credit
+            amount: "90.90"
+            currency: USDC
+            status: completed
+            description: Pix deposit
+            counterparty:
+              name: Ana Souza
+              bankName: null
+              accountMask: null
+              stellarAddress: null
+              memo: null
+            resource:
+              type: deposit
+              id: dep_8f2c1e7a9b4d6c3e
+            feeOf: null
+            stellarTxHash: 2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941
+            receiptAvailable: true
+            createdAt: "2026-12-09T12:00:10Z"
+        nextCursor: null
+    ReceivingDetail:
+      type: object
+      required:
+        - currency
+        - status
+        - method
+        - payers
+        - rails
+        - details
+        - livemode
+      properties:
+        currency:
+          type: string
+          enum:
+            - USDC
+            - USD
+            - EUR
+            - BRL
+            - MXN
+        status:
+          type: string
+          enum:
+            - active
+            - activating
+            - requires_activation
+            - requested
+            - unavailable
+          description: |
+            - `active`: ready to use.
+            - `activating`: on its way. Nothing to do.
+            - `requires_activation`: the account owner can start it in the TroqPay app.
+            - `requested`: requested and waiting for TroqPay.
+            - `unavailable`: not available for this account right now.
+        method:
+          type: string
+          enum:
+            - account_details
+            - deposit
+          description: |
+            - `account_details`: share `details` with whoever pays you.
+            - `deposit`: there are no fixed details. Create a deposit to get them.
+        payers:
+          type: string
+          enum:
+            - anyone
+            - account_holder_only
+          description: |
+            Who can pay into this currency.
+            - `anyone`: other people and companies can pay you.
+            - `account_holder_only`: only transfers from accounts in the account holder's name. Do not give these details to others.
+        rails:
+          type: array
+          description: The payment methods this currency takes, with the TroqPay fee of each.
+          items:
+            $ref: "#/components/schemas/ReceivingRail"
+        details:
+          description: The details to share. Present when `status` is `active` and `method` is `account_details`.
+          oneOf:
+            - $ref: "#/components/schemas/UsdcReceivingDetails"
+            - $ref: "#/components/schemas/UsdReceivingDetails"
+            - $ref: "#/components/schemas/EurReceivingDetails"
+            - $ref: "#/components/schemas/BrlReceivingDetails"
+            - type: "null"
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+    ReceivingRail:
+      type: object
+      required:
+        - rail
+        - fee
+        - minimumAmount
+      properties:
+        rail:
+          type: string
+          enum:
+            - stellar
+            - ach
+            - wire
+            - swift
+            - sepa
+            - pix
+            - spei
+        fee:
+          $ref: "#/components/schemas/RailFee"
+        minimumAmount:
+          description: The smallest payment this method credits, when it has one. Below it, the whole amount goes to fees and nothing is added to your balance.
+          oneOf:
+            - $ref: "#/components/schemas/Money"
+            - type: "null"
+    UsdcReceivingDetails:
+      type: object
+      required:
+        - network
+        - address
+        - asset
+        - memoRequired
+      properties:
+        network:
+          type: string
+          const: stellar
+        address:
+          type: string
+          description: Your Stellar address. Senders must choose USDC on the Stellar network.
+        asset:
+          type: object
+          required:
+            - code
+            - issuer
+          properties:
+            code:
+              type: string
+              const: USDC
+            issuer:
+              type: string
+              description: The USDC issuer on this network. A wallet outside TroqPay needs a trustline to it.
+        memoRequired:
+          type: boolean
+          description: Senders do not need a memo.
+    UsdReceivingDetails:
+      type: object
+      required:
+        - beneficiaryName
+        - accountNumber
+        - routingNumber
+        - bic
+        - bankName
+        - bankAddress
+      properties:
+        beneficiaryName:
+          type: string
+        accountNumber:
+          type: string
+        routingNumber:
+          type: string
+          description: For ACH and wire.
+        bic:
+          type:
+            - string
+            - "null"
+          description: For SWIFT.
+        bankName:
+          type: string
+        bankAddress:
+          type: string
+    EurReceivingDetails:
+      type: object
+      required:
+        - beneficiaryName
+        - iban
+        - bic
+        - bankName
+        - bankAddress
+      properties:
+        beneficiaryName:
+          type: string
+        iban:
+          type: string
+        bic:
+          type: string
+        bankName:
+          type: string
+        bankAddress:
+          type: string
+    BrlReceivingDetails:
+      type: object
+      required:
+        - accountName
+        - pixKey
+        - pixKeyType
+        - bankName
+        - branch
+        - accountNumber
+        - ispb
+      properties:
+        accountName:
+          type: string
+        pixKey:
+          type: string
+        pixKeyType:
+          $ref: "#/components/schemas/PixKeyType"
+        bankName:
+          type: string
+        branch:
+          type: string
+        accountNumber:
+          type: string
+        ispb:
+          type: string
+    ReceivingDetailList:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReceivingDetail"
+      example:
+        data:
+          - currency: USDC
+            status: active
+            method: account_details
+            payers: anyone
+            rails:
+              - rail: stellar
+                fee:
+                  percent: "0.00"
+                  fixed: "0.00"
+                  currency: USDC
+                minimumAmount: null
+            details:
+              network: stellar
+              address: GBLGOSZZF3AX2GEAFVGP6XROF2ZAIMZ5JZ3JDIXRN4ALL6OWRTFVQFLE
+              asset:
+                code: USDC
+                issuer: GDMCXHOXZ5Y4WXDD7BAFJZN2QBQDJPNHCYSR6Z2NRBJMJWA25B54M32S
+              memoRequired: false
+            livemode: false
+          - currency: USD
+            status: active
+            method: account_details
+            payers: anyone
+            rails:
+              - rail: ach
+                fee:
+                  percent: "1.49"
+                  fixed: "1.00"
+                  currency: USD
+                minimumAmount: null
+              - rail: wire
+                fee:
+                  percent: "1.49"
+                  fixed: "15.00"
+                  currency: USD
+                minimumAmount: null
+              - rail: swift
+                fee:
+                  percent: "1.49"
+                  fixed: "25.00"
+                  currency: USD
+                minimumAmount: null
+            details:
+              beneficiaryName: Acme Ltda
+              accountNumber: "8312345678"
+              routingNumber: "021000021"
+              bic: EXMPUS33
+              bankName: Example Bank
+              bankAddress: 1 Example Street, New York, NY 10001, US
+            livemode: false
+          - currency: EUR
+            status: requires_activation
+            method: account_details
+            payers: anyone
+            rails:
+              - rail: sepa
+                fee:
+                  percent: "1.49"
+                  fixed: "2.00"
+                  currency: USD
+                minimumAmount: null
+            details: null
+            livemode: false
+          - currency: BRL
+            status: unavailable
+            method: account_details
+            payers: anyone
+            rails: []
+            details: null
+            livemode: false
+          - currency: MXN
+            status: active
+            method: deposit
+            payers: account_holder_only
+            rails:
+              - rail: spei
+                fee:
+                  percent: "1.49"
+                  fixed: "0.00"
+                  currency: MXN
+                minimumAmount: null
+            details: null
+            livemode: false
+    DepositRail:
+      type: string
+      enum:
+        - pix
+        - spei
+        - ach
+        - wire
+        - swift
+        - sepa
+        - stellar
+    DepositStatus:
+      type: string
+      enum:
+        - awaiting_payment
+        - processing
+        - under_review
+        - completed
+        - failed
+        - refunded
+        - expired
+      description: |
+        - `awaiting_payment`: waiting for your Pix or SPEI.
+        - `processing`: the money arrived and is on its way to your balance.
+        - `under_review`: being reviewed. We contact you if we need anything.
+        - `completed`: the USDC is in your balance.
+        - `failed`: nothing was added to your balance.
+        - `refunded`: the money went back to whoever paid it.
+        - `expired`: not paid in time.
+    Deposit:
+      type: object
+      required:
+        - id
+        - livemode
+        - status
+        - rail
+        - currency
+        - amount
+        - fee
+        - rate
+        - creditedAmount
+        - sender
+        - instructions
+        - stellarTxHash
+        - quoteId
+        - metadata
+        - expiresAt
+        - createdAt
+        - completedAt
+      properties:
+        id:
+          type: string
+          examples:
+            - dep_8f2c1e7a9b4d6c3e
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        status:
+          $ref: "#/components/schemas/DepositStatus"
+        rail:
+          $ref: "#/components/schemas/DepositRail"
+        currency:
+          type: string
+          enum:
+            - BRL
+            - MXN
+            - USD
+            - EUR
+            - USDC
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: The amount paid, in `currency`.
+        fee:
+          description: The TroqPay fee, taken from the amount.
+          oneOf:
+            - $ref: "#/components/schemas/Fee"
+            - type: "null"
+        rate:
+          type:
+            - string
+            - "null"
+          description: Units of `currency` for 1 USDC. Null for USDC.
+          examples:
+            - "5.50"
+        creditedAmount:
+          description: The USDC added to your balance. Before `completed`, the amount TroqPay expects to add.
+          oneOf:
+            - $ref: "#/components/schemas/DecimalAmount"
+            - type: "null"
+        sender:
+          oneOf:
+            - $ref: "#/components/schemas/DepositSender"
+            - type: "null"
+        instructions:
+          description: How to pay a Pix or SPEI deposit you created. Null for money that arrives by itself.
+          oneOf:
+            - $ref: "#/components/schemas/PixDepositInstructions"
+            - $ref: "#/components/schemas/SpeiDepositInstructions"
+            - type: "null"
+        stellarTxHash:
+          type:
+            - string
+            - "null"
+          description: The Stellar transaction that credited the USDC.
+        quoteId:
+          type:
+            - string
+            - "null"
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+        expiresAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+          description: Pay before this time.
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        completedAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+      example:
+        id: dep_8f2c1e7a9b4d6c3e
+        livemode: false
+        status: completed
+        rail: pix
+        currency: BRL
+        amount: "500.00"
+        fee:
+          percent: "1.49"
+          fixed: "0.00"
+          total: "7.45"
+          currency: BRL
+        rate: "5.50"
+        creditedAmount: "89.55"
+        sender:
+          name: Ana Souza
+          accountMask: null
+          stellarAddress: null
+          memo: null
+        instructions: null
+        stellarTxHash: 2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941
+        quoteId: quo_2d7e9a1c5b3f8e4a
+        metadata:
+          orderId: "1001"
+        expiresAt: "2026-12-09T12:30:00Z"
+        createdAt: "2026-12-09T12:00:00Z"
+        completedAt: "2026-12-09T12:00:10Z"
+    DepositSender:
+      type: object
+      description: Who paid, as far as TroqPay knows.
+      properties:
+        name:
+          type:
+            - string
+            - "null"
+        accountMask:
+          type:
+            - string
+            - "null"
+        stellarAddress:
+          type:
+            - string
+            - "null"
+        memo:
+          type:
+            - string
+            - "null"
+    PixDepositInstructions:
+      type: object
+      required:
+        - rail
+        - currency
+        - amount
+        - pixCode
+        - expiresAt
+        - beneficiary
+      properties:
+        rail:
+          type: string
+          const: pix
+        currency:
+          type: string
+          const: BRL
+        amount:
+          $ref: "#/components/schemas/FiatAmount"
+        pixCode:
+          type: string
+          description: The Pix copy-and-paste code. Paste it in a bank app or turn it into a QR code.
+        expiresAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+        beneficiary:
+          type: object
+          required:
+            - name
+            - document
+          properties:
+            name:
+              type: string
+            document:
+              type: string
+    SpeiDepositInstructions:
+      type: object
+      required:
+        - rail
+        - currency
+        - amount
+        - clabe
+        - bankName
+        - beneficiary
+        - expiresAt
+      properties:
+        rail:
+          type: string
+          const: spei
+        currency:
+          type: string
+          const: MXN
+        amount:
+          $ref: "#/components/schemas/FiatAmount"
+          description: The exact amount to transfer.
+        clabe:
+          type: string
+          pattern: "^\\d{18}$"
+          description: The CLABE to transfer to.
+        bankName:
+          type:
+            - string
+            - "null"
+        beneficiary:
+          type: object
+          required:
+            - name
+            - document
+          properties:
+            name:
+              type: string
+            document:
+              type:
+                - string
+                - "null"
+        expiresAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+          description: Transfer before this time.
+    DepositCreate:
+      oneOf:
+        - $ref: "#/components/schemas/PixDepositCreate"
+        - $ref: "#/components/schemas/SpeiDepositCreate"
+      discriminator:
+        propertyName: rail
+        mapping:
+          pix: "#/components/schemas/PixDepositCreate"
+          spei: "#/components/schemas/SpeiDepositCreate"
+    PixDepositCreate:
+      type: object
+      description: Reais by Pix, from a bank account with the holder's CPF or CNPJ.
+      required:
+        - rail
+        - amount
+      properties:
+        rail:
+          type: string
+          const: pix
+        amount:
+          $ref: "#/components/schemas/FiatAmount"
+          description: The amount you will pay, in reais.
+        quoteId:
+          type: string
+          description: A deposit quote for the same method and amount. Without it, TroqPay quotes the deposit for you.
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+    SpeiDepositCreate:
+      type: object
+      description: Mexican pesos by SPEI, from a bank account in Mexico in the holder's name.
+      required:
+        - rail
+        - amount
+        - payerClabe
+      properties:
+        rail:
+          type: string
+          const: spei
+        amount:
+          $ref: "#/components/schemas/FiatAmount"
+          description: The amount you will pay, in pesos.
+        payerClabe:
+          type: string
+          pattern: "^\\d{18}$"
+          description: The CLABE of the account in Mexico, in the holder's name, that will send the pesos.
+        quoteId:
+          type: string
+          description: A deposit quote for the same method and amount. Without it, TroqPay quotes the deposit for you.
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+    DepositList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Deposit"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    QuoteCreate:
+      oneOf:
+        - $ref: "#/components/schemas/DepositQuoteCreate"
+        - $ref: "#/components/schemas/PayoutQuoteCreate"
+      discriminator:
+        propertyName: type
+        mapping:
+          deposit: "#/components/schemas/DepositQuoteCreate"
+          payout: "#/components/schemas/PayoutQuoteCreate"
+    DepositQuoteCreate:
+      type: object
+      required:
+        - type
+        - rail
+        - sourceAmount
+      properties:
+        type:
+          type: string
+          const: deposit
+        rail:
+          type: string
+          enum:
+            - pix
+            - spei
+        sourceAmount:
+          $ref: "#/components/schemas/FiatAmount"
+          description: The amount you will pay, in reais for `pix` or pesos for `spei`.
+    PayoutQuoteCreate:
+      type: object
+      description: Send exactly one of `sourceAmount` or `targetAmount`.
+      required:
+        - type
+        - recipientId
+      properties:
+        type:
+          type: string
+          const: payout
+        recipientId:
+          type: string
+        sourceAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: For bank and Pix payouts. The USDC that leaves your balance, fee included.
+        targetAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: For USDC sent to a Stellar wallet. The USDC the wallet receives. The fee is added on top.
+    Quote:
+      type: object
+      required:
+        - id
+        - livemode
+        - type
+        - rail
+        - recipientId
+        - sourceCurrency
+        - sourceAmount
+        - targetCurrency
+        - targetAmount
+        - rate
+        - fee
+        - expiresAt
+        - createdAt
+      properties:
+        id:
+          type: string
+          examples:
+            - quo_9e3b7d1a5c2f8b4e
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        type:
+          type: string
+          enum:
+            - deposit
+            - payout
+        rail:
+          type: string
+          enum:
+            - pix
+            - spei
+            - ach
+            - wire
+            - swift
+            - sepa
+            - ar_transfer
+            - stellar
+        recipientId:
+          type:
+            - string
+            - "null"
+        sourceCurrency:
+          $ref: "#/components/schemas/Currency"
+        sourceAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+        targetCurrency:
+          $ref: "#/components/schemas/Currency"
+        targetAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+        rate:
+          type: string
+          description: Units of the local currency for 1 USDC.
+        fee:
+          $ref: "#/components/schemas/Fee"
+        expiresAt:
+          $ref: "#/components/schemas/Timestamp"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+      example:
+        id: quo_9e3b7d1a5c2f8b4e
+        livemode: false
+        type: payout
+        rail: spei
+        recipientId: rcp_4b9d2f7a1c6e3b8d
+        sourceCurrency: USDC
+        sourceAmount: "89.55"
+        targetCurrency: MXN
+        targetAmount: "1551.96"
+        rate: "18.00"
+        fee:
+          percent: "1.49"
+          fixed: "2.00"
+          total: "3.33"
+          currency: USDC
+        expiresAt: "2026-12-09T12:16:00Z"
+        createdAt: "2026-12-09T12:01:00Z"
+    RecipientType:
+      type: string
+      enum:
+        - pix
+        - spei
+        - ach
+        - wire
+        - swift
+        - sepa
+        - ar_transfer
+        - stellar
+    RecipientRelationship:
+      type: string
+      enum:
+        - self
+        - person
+        - business
+      default: person
+      description: |
+        - `self`: an account in the account holder's own name.
+        - `person`: another person.
+        - `business`: a company.
+    PaymentPurpose:
+      type: string
+      enum:
+        - goods
+        - it_services
+        - business_services
+        - other_services
+        - travel
+        - loan
+        - other
+      description: The reason for a bank or Pix payment to someone else.
+    PixKeyType:
+      type: string
+      enum:
+        - cpf
+        - cnpj
+        - email
+        - phone
+        - evp
+      description: "`evp` is a random key."
+    RecipientCreate:
+      oneOf:
+        - $ref: "#/components/schemas/PixRecipientCreate"
+        - $ref: "#/components/schemas/SpeiRecipientCreate"
+        - $ref: "#/components/schemas/AchRecipientCreate"
+        - $ref: "#/components/schemas/WireRecipientCreate"
+        - $ref: "#/components/schemas/SwiftRecipientCreate"
+        - $ref: "#/components/schemas/SepaRecipientCreate"
+        - $ref: "#/components/schemas/ArTransferRecipientCreate"
+        - $ref: "#/components/schemas/StellarRecipientCreate"
+      discriminator:
+        propertyName: type
+        mapping:
+          pix: "#/components/schemas/PixRecipientCreate"
+          spei: "#/components/schemas/SpeiRecipientCreate"
+          ach: "#/components/schemas/AchRecipientCreate"
+          wire: "#/components/schemas/WireRecipientCreate"
+          swift: "#/components/schemas/SwiftRecipientCreate"
+          sepa: "#/components/schemas/SepaRecipientCreate"
+          ar_transfer: "#/components/schemas/ArTransferRecipientCreate"
+          stellar: "#/components/schemas/StellarRecipientCreate"
+    PixRecipientCreate:
+      type: object
+      description: A Pix in Brazil, paid in reais. Send `pixKey`, or `bankAccount` with `document`.
+      required:
+        - type
+        - name
+      properties:
+        type:
+          type: string
+          const: pix
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The name of whoever receives, as you know it.
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 20
+          description: The CPF or CNPJ of the holder. Required with `bankAccount`.
+        pixKey:
+          $ref: "#/components/schemas/PixKey"
+        bankAccount:
+          $ref: "#/components/schemas/BrazilBankAccount"
+    PixKey:
+      type: object
+      required:
+        - type
+        - key
+      properties:
+        type:
+          $ref: "#/components/schemas/PixKeyType"
+        key:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: The Pix key. CPF and CNPJ with or without punctuation. A phone key starts with +55.
+    BrazilBankAccount:
+      type: object
+      required:
+        - bankIspb
+        - branch
+        - accountNumber
+        - accountType
+      properties:
+        bankIspb:
+          type: string
+          pattern: "^\\d{8}$"
+          description: The bank's ISPB code.
+        branch:
+          type: string
+          pattern: "^\\d{1,5}$"
+        accountNumber:
+          type: string
+          pattern: "^\\d{1,20}$"
+          description: The account number with its check digit, digits only.
+        accountType:
+          type: string
+          enum:
+            - checking
+            - savings
+            - payment
+            - salary
+    SpeiRecipientCreate:
+      type: object
+      description: A SPEI in Mexico, paid in pesos.
+      required:
+        - type
+        - name
+        - clabe
+      properties:
+        type:
+          type: string
+          const: spei
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        clabe:
+          type: string
+          pattern: "^\\d{18}$"
+          description: The 18-digit CLABE. The last digit is a check digit.
+        bankCode:
+          type: string
+          pattern: "^\\d{5}$"
+          description: The bank's 5-digit SPEI code. Optional. If you leave it out, TroqPay finds the bank from the CLABE.
+        bankName:
+          type: string
+          minLength: 2
+          maxLength: 160
+          description: Optional. If you leave it out, TroqPay finds the bank from the CLABE.
+    AchRecipientCreate:
+      type: object
+      description: ACH in the United States, paid in US dollars.
+      required:
+        - type
+        - name
+        - accountNumber
+        - routingNumber
+        - bankName
+        - address
+      properties:
+        type:
+          type: string
+          const: ach
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        accountNumber:
+          type: string
+          pattern: "^\\d{4,17}$"
+        routingNumber:
+          type: string
+          pattern: "^\\d{9}$"
+          description: The ABA routing number.
+        bankName:
+          type: string
+          minLength: 2
+          maxLength: 160
+        address:
+          $ref: "#/components/schemas/Address"
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+[1-9]\\d{6,14}$"
+    WireRecipientCreate:
+      type: object
+      description: Wire in the United States, paid in US dollars.
+      required:
+        - type
+        - name
+        - accountNumber
+        - routingNumber
+        - bankName
+        - address
+      properties:
+        type:
+          type: string
+          const: wire
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        accountNumber:
+          type: string
+          pattern: "^\\d{4,17}$"
+        routingNumber:
+          type: string
+          pattern: "^\\d{9}$"
+          description: The ABA routing number.
+        bankName:
+          type: string
+          minLength: 2
+          maxLength: 160
+        address:
+          $ref: "#/components/schemas/Address"
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+[1-9]\\d{6,14}$"
+    SwiftRecipientCreate:
+      type: object
+      description: SWIFT to a bank abroad, paid in US dollars.
+      required:
+        - type
+        - name
+        - country
+        - accountNumber
+        - bic
+        - bankName
+        - address
+        - bankAddress
+      properties:
+        type:
+          type: string
+          const: swift
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        country:
+          $ref: "#/components/schemas/CountryCode"
+          description: The recipient's country.
+        accountNumber:
+          type: string
+          pattern: "^[A-Za-z0-9-]{4,34}$"
+          description: The account number or IBAN.
+        bic:
+          type: string
+          pattern: "^[A-Za-z0-9]{8}([A-Za-z0-9]{3})?$"
+        intermediaryBic:
+          type: string
+          pattern: "^[A-Za-z0-9]{8}([A-Za-z0-9]{3})?$"
+        bankName:
+          type: string
+          minLength: 2
+          maxLength: 160
+        address:
+          $ref: "#/components/schemas/Address"
+        bankAddress:
+          $ref: "#/components/schemas/Address"
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          pattern: "^\\+[1-9]\\d{6,14}$"
+    SepaRecipientCreate:
+      type: object
+      description: SEPA in Europe, paid in euros.
+      required:
+        - type
+        - name
+        - country
+        - iban
+        - bic
+        - bankName
+      properties:
+        type:
+          type: string
+          const: sepa
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        country:
+          $ref: "#/components/schemas/CountryCode"
+          description: The recipient's country, in the SEPA area.
+        iban:
+          type: string
+          minLength: 15
+          maxLength: 34
+        bic:
+          type: string
+          pattern: "^[A-Za-z0-9]{8}([A-Za-z0-9]{3})?$"
+        bankName:
+          type: string
+          minLength: 2
+          maxLength: 160
+        address:
+          $ref: "#/components/schemas/PartialAddress"
+    ArTransferRecipientCreate:
+      type: object
+      description: A bank transfer in Argentina, paid in pesos. Send exactly one of `cvu` or `cbu`.
+      required:
+        - type
+        - name
+      properties:
+        type:
+          type: string
+          const: ar_transfer
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        document:
+          type: string
+          maxLength: 80
+        cvu:
+          type: string
+          pattern: "^\\d{22}$"
+        cbu:
+          type: string
+          pattern: "^\\d{22}$"
+    StellarRecipientCreate:
+      type: object
+      description: A Stellar wallet that receives USDC.
+      required:
+        - type
+        - name
+        - address
+      properties:
+        type:
+          type: string
+          const: stellar
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        address:
+          type: string
+          pattern: "^G[A-Z2-7]{55}$"
+          description: A Stellar account address, starting with G.
+        memo:
+          $ref: "#/components/schemas/StellarMemo"
+    StellarMemo:
+      type: object
+      description: The memo an exchange or a wallet gives you to credit a deposit. Use the type it asks for.
+      required:
+        - type
+        - value
+      properties:
+        type:
+          type: string
+          enum:
+            - text
+            - id
+        value:
+          type: string
+          description: "`text`: up to 28 bytes. `id`: a whole number up to 18446744073709551615, without leading zeros."
+    Address:
+      type: object
+      required:
+        - line1
+        - city
+        - state
+        - postalCode
+        - country
+      properties:
+        line1:
+          type: string
+          minLength: 2
+          maxLength: 160
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        state:
+          type: string
+          minLength: 1
+          maxLength: 100
+        postalCode:
+          type: string
+          minLength: 2
+          maxLength: 20
+        country:
+          $ref: "#/components/schemas/CountryCode"
+    PartialAddress:
+      type: object
+      description: An address where every field is optional.
+      properties:
+        line1:
+          type: string
+          minLength: 2
+          maxLength: 160
+        city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        state:
+          type: string
+          minLength: 1
+          maxLength: 100
+        postalCode:
+          type: string
+          minLength: 2
+          maxLength: 20
+        country:
+          $ref: "#/components/schemas/CountryCode"
+    Recipient:
+      type: object
+      required:
+        - id
+        - livemode
+        - type
+        - name
+        - currency
+        - country
+        - relationship
+        - status
+        - ownAccountVerified
+        - account
+        - stellar
+        - createdAt
+      properties:
+        id:
+          type: string
+          examples:
+            - rcp_4b9d2f7a1c6e3b8d
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        type:
+          $ref: "#/components/schemas/RecipientType"
+        name:
+          type: string
+        currency:
+          type: string
+          enum:
+            - BRL
+            - MXN
+            - USD
+            - EUR
+            - ARS
+            - USDC
+          description: The currency the recipient gets.
+        country:
+          description: The recipient's country. Null for a Stellar wallet.
+          oneOf:
+            - $ref: "#/components/schemas/CountryCode"
+            - type: "null"
+        relationship:
+          $ref: "#/components/schemas/RecipientRelationship"
+        status:
+          type: string
+          enum:
+            - active
+            - pending
+            - unavailable
+          description: |
+            - `active`: you can pay it.
+            - `pending`: being checked. You can pay it once it is active.
+            - `unavailable`: it cannot receive payments.
+        ownAccountVerified:
+          type: boolean
+          description: True when TroqPay verified that the account is in the holder's own name. Payments to it need no `purpose`.
+        account:
+          description: The bank details, masked. Null for a Stellar wallet.
+          oneOf:
+            - $ref: "#/components/schemas/RecipientAccount"
+            - type: "null"
+        stellar:
+          description: The wallet. Null for a bank account.
+          oneOf:
+            - $ref: "#/components/schemas/RecipientStellar"
+            - type: "null"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+      example:
+        id: rcp_4b9d2f7a1c6e3b8d
+        livemode: false
+        type: spei
+        name: Luis Pérez
+        currency: MXN
+        country: MX
+        relationship: person
+        status: active
+        ownAccountVerified: false
+        account:
+          mask: ••••7198
+          bankName: BBVA México
+          pixKeyType: null
+        stellar: null
+        createdAt: "2026-12-09T12:00:40Z"
+    RecipientAccount:
+      type: object
+      required:
+        - mask
+        - bankName
+        - pixKeyType
+      properties:
+        mask:
+          type: string
+          description: The account, CLABE, IBAN or Pix key, with only its end visible.
+        bankName:
+          type:
+            - string
+            - "null"
+        pixKeyType:
+          description: For a Pix key, its type.
+          oneOf:
+            - $ref: "#/components/schemas/PixKeyType"
+            - type: "null"
+    RecipientStellar:
+      type: object
+      required:
+        - address
+        - memo
+      properties:
+        address:
+          type: string
+        memo:
+          oneOf:
+            - $ref: "#/components/schemas/StellarMemo"
+            - type: "null"
+    RecipientList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Recipient"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    DeletedObject:
+      type: object
+      required:
+        - id
+        - deleted
+      properties:
+        id:
+          type: string
+        deleted:
+          type: boolean
+          const: true
+    PayoutStatus:
+      type: string
+      enum:
+        - awaiting_approval
+        - processing
+        - under_review
+        - completed
+        - failed
+        - refunded
+        - cancelled
+        - expired
+      description: |
+        - `awaiting_approval`: production only. Waits until the account owner approves the payment in the TroqPay app.
+        - `processing`: on its way.
+        - `under_review`: being reviewed. We contact you if we need anything.
+        - `completed`: the recipient got the money.
+        - `failed`: the money did not reach the recipient and returns to your balance.
+        - `refunded`: the money reached the recipient's bank, came back and returns to your balance.
+        - `cancelled`: cancelled before approval.
+        - `expired`: not approved in time.
+    PayoutCreate:
+      type: object
+      description: |
+        Send `quoteId`, or `recipientId` with `sourceAmount` (bank and Pix) or `targetAmount` (USDC to a Stellar wallet). With `quoteId`, `recipientId` is optional and must match the quote.
+      properties:
+        quoteId:
+          type: string
+        recipientId:
+          type: string
+        sourceAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: For bank and Pix payouts. The USDC that leaves your balance, fee included.
+        targetAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: For USDC sent to a Stellar wallet. The USDC the wallet receives. The fee is added on top.
+        purpose:
+          $ref: "#/components/schemas/PaymentPurpose"
+          description: Required for a bank or Pix payment to someone else.
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+    Payout:
+      type: object
+      required:
+        - id
+        - livemode
+        - status
+        - recipientId
+        - rail
+        - quoteId
+        - sourceAmount
+        - sourceCurrency
+        - targetAmount
+        - targetCurrency
+        - rate
+        - fee
+        - purpose
+        - approvalUrl
+        - stellarTxHash
+        - failure
+        - metadata
+        - expiresAt
+        - createdAt
+        - updatedAt
+        - completedAt
+      properties:
+        id:
+          type: string
+          examples:
+            - po_6c2a9e4f1b8d3a7e
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        status:
+          $ref: "#/components/schemas/PayoutStatus"
+        recipientId:
+          type: string
+        rail:
+          $ref: "#/components/schemas/RecipientType"
+        quoteId:
+          type:
+            - string
+            - "null"
+        sourceAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: The USDC that leaves your balance, fee included.
+        sourceCurrency:
+          type: string
+          const: USDC
+        targetAmount:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: What the recipient gets, in `targetCurrency`.
+        targetCurrency:
+          $ref: "#/components/schemas/Currency"
+        rate:
+          type: string
+          description: Units of `targetCurrency` for 1 USDC.
+        fee:
+          $ref: "#/components/schemas/Fee"
+        purpose:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentPurpose"
+            - type: "null"
+        approvalUrl:
+          type:
+            - string
+            - "null"
+          format: uri
+          description: Production only. A link to this payment, where the account owner approves the payment in the TroqPay app.
+        stellarTxHash:
+          type:
+            - string
+            - "null"
+          description: The Stellar transaction that moved the USDC.
+        failure:
+          oneOf:
+            - $ref: "#/components/schemas/PayoutFailure"
+            - type: "null"
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+        expiresAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+          description: While `awaiting_approval`, the payment must be approved before this time.
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        updatedAt:
+          $ref: "#/components/schemas/Timestamp"
+        completedAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+      example:
+        id: po_6c2a9e4f1b8d3a7e
+        livemode: false
+        status: completed
+        recipientId: rcp_4b9d2f7a1c6e3b8d
+        rail: spei
+        quoteId: quo_9e3b7d1a5c2f8b4e
+        sourceAmount: "89.55"
+        sourceCurrency: USDC
+        targetAmount: "1551.96"
+        targetCurrency: MXN
+        rate: "18.00"
+        fee:
+          percent: "1.49"
+          fixed: "2.00"
+          total: "3.33"
+          currency: USDC
+        purpose: other_services
+        approvalUrl: null
+        stellarTxHash: eea4bbb1a20828509afeab47ad443de6b4909a57f083c6d674c70455d15d0193
+        failure: null
+        metadata:
+          orderId: "1001"
+        expiresAt: null
+        createdAt: "2026-12-09T12:01:00Z"
+        updatedAt: "2026-12-09T12:01:10Z"
+        completedAt: "2026-12-09T12:01:10Z"
+    PayoutFailure:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+    PayoutList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Payout"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    EventType:
+      type: string
+      enum:
+        - deposit.created
+        - deposit.under_review
+        - deposit.completed
+        - deposit.failed
+        - deposit.refunded
+        - deposit.expired
+        - payout.created
+        - payout.awaiting_approval
+        - payout.processing
+        - payout.under_review
+        - payout.completed
+        - payout.failed
+        - payout.refunded
+        - payout.cancelled
+        - payout.expired
+    DepositEvent:
+      type: object
+      required:
+        - id
+        - type
+        - createdAt
+        - livemode
+        - data
+      properties:
+        id:
+          type: string
+          examples:
+            - evt_5f3a9c2e8b7d4a1f6e0c9b2a
+        type:
+          type: string
+          enum:
+            - deposit.created
+            - deposit.under_review
+            - deposit.completed
+            - deposit.failed
+            - deposit.refunded
+            - deposit.expired
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        data:
+          type: object
+          required:
+            - deposit
+          properties:
+            deposit:
+              $ref: "#/components/schemas/Deposit"
+    PayoutEvent:
+      type: object
+      required:
+        - id
+        - type
+        - createdAt
+        - livemode
+        - data
+      properties:
+        id:
+          type: string
+          examples:
+            - evt_2b8e4c1a7f3d9b5e0a6c8d2f
+        type:
+          type: string
+          enum:
+            - payout.created
+            - payout.awaiting_approval
+            - payout.processing
+            - payout.under_review
+            - payout.completed
+            - payout.failed
+            - payout.refunded
+            - payout.cancelled
+            - payout.expired
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        data:
+          type: object
+          required:
+            - payout
+          properties:
+            payout:
+              $ref: "#/components/schemas/Payout"
+    Event:
+      description: An event, exactly as webhooks deliver it.
+      oneOf:
+        - $ref: "#/components/schemas/DepositEvent"
+        - $ref: "#/components/schemas/PayoutEvent"
+    EventDetail:
+      description: An event with its webhook deliveries.
+      allOf:
+        - $ref: "#/components/schemas/Event"
+        - type: object
+          required:
+            - deliveries
+          properties:
+            deliveries:
+              type: array
+              items:
+                $ref: "#/components/schemas/WebhookDelivery"
+    WebhookDelivery:
+      type: object
+      required:
+        - id
+        - endpointId
+        - attempt
+        - status
+        - responseStatus
+        - request
+        - createdAt
+        - nextAttemptAt
+      properties:
+        id:
+          type: string
+          examples:
+            - dlv_1a7c3e9b5d2f8a4c
+        endpointId:
+          type: string
+        attempt:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+            - pending
+            - succeeded
+            - failed
+        responseStatus:
+          type:
+            - integer
+            - "null"
+          description: The HTTP status your endpoint answered. Null if it did not answer.
+        request:
+          type: object
+          description: The exact request TroqPay sent. Verify the signature with `body` as the raw body.
+          required:
+            - headers
+            - body
+          properties:
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            body:
+              type: string
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        nextAttemptAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+    EventList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    ResendEventRequest:
+      type: object
+      properties:
+        endpointId:
+          type: string
+          description: Deliver only to this endpoint. Without it, every endpoint subscribed to the event type gets it.
+    WebhookEndpointCreate:
+      type: object
+      required:
+        - url
+        - events
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: An HTTPS URL.
+        events:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/EventType"
+        description:
+          type: string
+          maxLength: 200
+    WebhookEndpointUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+        events:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/EventType"
+        description:
+          type: string
+          maxLength: 200
+        enabled:
+          type: boolean
+    WebhookEndpoint:
+      type: object
+      required:
+        - id
+        - livemode
+        - url
+        - events
+        - description
+        - enabled
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          examples:
+            - we_3c8a1f6d9b2e5c7a
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/EventType"
+        description:
+          type:
+            - string
+            - "null"
+        enabled:
+          type: boolean
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+        updatedAt:
+          $ref: "#/components/schemas/Timestamp"
+    WebhookEndpointWithSecret:
+      allOf:
+        - $ref: "#/components/schemas/WebhookEndpoint"
+        - type: object
+          required:
+            - secret
+          properties:
+            secret:
+              type: string
+              pattern: "^whsec_[0-9a-f]{48}$"
+              description: The signing secret. Shown only once. Store it now.
+      example:
+        id: we_3c8a1f6d9b2e5c7a
+        livemode: false
+        url: https://example.com/troqpay/webhooks
+        events:
+          - deposit.completed
+          - payout.awaiting_approval
+          - payout.completed
+          - payout.failed
+        description: Order system
+        enabled: true
+        createdAt: "2026-12-09T11:59:00Z"
+        updatedAt: "2026-12-09T11:59:00Z"
+        secret: whsec_54609e4c74f331fb9afb85ab613065a9e9407ff2d91ec75a
+    RotatedWebhookEndpoint:
+      allOf:
+        - $ref: "#/components/schemas/WebhookEndpointWithSecret"
+        - type: object
+          required:
+            - previousSecretExpiresAt
+          properties:
+            previousSecretExpiresAt:
+              $ref: "#/components/schemas/Timestamp"
+              description: Until this time, deliveries are also signed with the previous secret.
+    WebhookEndpointList:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/WebhookEndpoint"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    SandboxAccountCreate:
+      type: object
+      required:
+        - email
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        type:
+          type: string
+          enum:
+            - business
+            - personal
+          default: business
+        name:
+          type: string
+          minLength: 2
+          maxLength: 200
+        country:
+          $ref: "#/components/schemas/CountryCode"
+    SandboxAccountCreated:
+      type: object
+      required:
+        - account
+        - apiKey
+      properties:
+        account:
+          $ref: "#/components/schemas/Account"
+        apiKey:
+          type: string
+          pattern: "^tpk_test_[A-Za-z0-9]{40}$"
+          description: The sandbox API key, with every scope. Shown only once. Store it now.
+      example:
+        account:
+          id: acc_7d3f9b2a6c1e4d8f
+          livemode: false
+          type: business
+          name: Acme Ltda
+          country: BR
+          status: active
+          capabilities:
+            deposits:
+              - pix
+              - spei
+            receive:
+              - USDC
+              - USD
+              - EUR
+              - BRL
+            payouts:
+              - pix
+              - spei
+              - ach
+              - wire
+              - swift
+              - sepa
+              - ar_transfer
+              - stellar
+          createdAt: "2026-12-09T11:58:00Z"
+        apiKey: tpk_test_UvrsSofSujivWM2PXHmjCeAXUVgbXBD57QtdFmkR
+    SandboxIncomingPaymentCreate:
+      type: object
+      required:
+        - currency
+        - rail
+        - amount
+      properties:
+        currency:
+          type: string
+          enum:
+            - USD
+            - EUR
+            - BRL
+            - USDC
+        rail:
+          type: string
+          enum:
+            - ach
+            - wire
+            - swift
+            - sepa
+            - pix
+            - stellar
+          description: "`ach`, `wire` or `swift` for USD, `sepa` for EUR, `pix` for BRL and `stellar` for USDC."
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        senderName:
+          type: string
+          minLength: 2
+          maxLength: 200
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+    Collection:
+      type: object
+      x-troqpay-phase: later
+      required:
+        - id
+        - livemode
+        - status
+        - method
+        - amount
+        - currency
+        - description
+        - checkoutUrl
+        - customer
+        - metadata
+        - expiresAt
+        - paidAt
+        - createdAt
+      properties:
+        id:
+          type: string
+          examples:
+            - col_8b3d6f1a9c4e2b7d
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        status:
+          type: string
+          enum:
+            - open
+            - paid
+            - expired
+            - cancelled
+        method:
+          type: string
+          enum:
+            - pix
+            - bank_transfer
+            - usdc
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        currency:
+          type: string
+          enum:
+            - BRL
+            - USD
+            - EUR
+            - USDC
+        description:
+          type:
+            - string
+            - "null"
+        checkoutUrl:
+          type: string
+          format: uri
+          description: The hosted checkout page your customer pays on.
+        customer:
+          oneOf:
+            - $ref: "#/components/schemas/CollectionCustomer"
+            - type: "null"
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+        expiresAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+        paidAt:
+          $ref: "#/components/schemas/NullableTimestamp"
+        createdAt:
+          $ref: "#/components/schemas/Timestamp"
+    CollectionCustomer:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+    CollectionCreate:
+      type: object
+      x-troqpay-phase: later
+      required:
+        - method
+        - amount
+        - currency
+      properties:
+        method:
+          type: string
+          enum:
+            - pix
+            - bank_transfer
+            - usdc
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        currency:
+          type: string
+          enum:
+            - BRL
+            - USD
+            - EUR
+            - USDC
+        description:
+          type: string
+          maxLength: 255
+        customer:
+          $ref: "#/components/schemas/CollectionCustomer"
+        metadata:
+          $ref: "#/components/schemas/Metadata"
+    CollectionList:
+      type: object
+      x-troqpay-phase: later
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/Collection"
+        nextCursor:
+          type:
+            - string
+            - "null"
+    Earnings:
+      type: object
+      x-troqpay-phase: later
+      required:
+        - livemode
+        - status
+        - balance
+        - earned
+        - rate
+        - updatedAt
+      properties:
+        livemode:
+          $ref: "#/components/schemas/Livemode"
+        status:
+          type: string
+          enum:
+            - "off"
+            - awaiting_approval
+            - "on"
+        balance:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: The USDC in earnings.
+        earned:
+          $ref: "#/components/schemas/DecimalAmount"
+          description: The USDC earned so far.
+        rate:
+          type:
+            - string
+            - "null"
+          description: The current annual rate, in percent. It changes over time.
+        updatedAt:
+          $ref: "#/components/schemas/Timestamp"
+    EarningsChange:
+      type: object
+      x-troqpay-phase: later
+      required:
+        - status
+        - approvalUrl
+      properties:
+        status:
+          type: string
+          const: awaiting_approval
+        approvalUrl:
+          type:
+            - string
+            - "null"
+          format: uri
+          description: Production only. A link to this change, where the account owner approves it in the TroqPay app.

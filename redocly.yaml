@@ -1,0 +1,10 @@
+# OpenAPI lint for the TroqPay API contract (npm run lint:openapi).
+# openapi-typescript reads this file too: x-openapi-ts.output is where
+# npm run check:openapi-types writes the generated types (ignored by git).
+extends:
+  - recommended
+apis:
+  troqpay@v1:
+    root: ./openapi/openapi.yaml
+    x-openapi-ts:
+      output: ./.tmp/openapi-types.d.ts

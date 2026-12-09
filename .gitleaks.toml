@@ -1,0 +1,13 @@
+# Documentation examples and webhook signature test vectors. None of these are real secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "OpenAPI examples and signature test vectors"
+paths = ['''openapi/webhook-signature-vectors\.json''']
+regexes = [
+  '''tpk_test_UvrsSofSujivWM2PXHmjCeAXUVgbXBD57QtdFmkR''',
+  '''whsec_54609e4c74f331fb9afb85ab613065a9e9407ff2d91ec75a''',
+  '''123\.456\.789-09''',
+  '''REDOCLY_TELEMETRY=off''',
+]

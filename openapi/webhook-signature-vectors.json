@@ -1,0 +1,115 @@
+{
+  "description": "Test vectors for the TroqPay-Signature webhook header. Computed with node:crypto. Times are unix seconds.",
+  "scheme": {
+    "header": "TroqPay-Signature",
+    "format": "t=<unix seconds>,v1=<hex>[,v1=<hex>]",
+    "algorithm": "HMAC-SHA256",
+    "key": "The whole endpoint secret (whsec_...) as UTF-8 text.",
+    "signedPayload": "<t>.<raw body>",
+    "encoding": "lowercase hex",
+    "toleranceSeconds": 300
+  },
+  "vectors": [
+    {
+      "toleranceSeconds": 300,
+      "name": "valid",
+      "description": "Signed with the endpoint secret, checked 30 seconds later.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "body_altered",
+      "description": "Same header, but one value in the body changed after signing.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"900.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": false,
+        "reason": "signature_mismatch"
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "timestamp_too_old",
+      "description": "Valid signature, checked 301 seconds after t.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817911,
+      "expected": {
+        "valid": false,
+        "reason": "timestamp_outside_tolerance"
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "timestamp_in_future",
+      "description": "Valid signature, checked 301 seconds before t.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "t=1796817610,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817309,
+      "expected": {
+        "valid": false,
+        "reason": "timestamp_outside_tolerance"
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "rotation_new_secret",
+      "description": "Two v1 values during a secret rotation, checked with the new secret.",
+      "secret": "whsec_4426fb8843a636ef6e0b387c562eca7fa61f72ba6bf5bd7f",
+      "header": "t=1796817610,v1=cb9f681176dbf568c2fb72f1a45ff035fff93420c6e5457654db4b0060b16de6,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "rotation_previous_secret",
+      "description": "Two v1 values during a secret rotation, checked with the previous secret.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "t=1796817610,v1=cb9f681176dbf568c2fb72f1a45ff035fff93420c6e5457654db4b0060b16de6,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": true
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "rotation_unknown_secret",
+      "description": "Two v1 values, checked with a secret that signed neither.",
+      "secret": "whsec_6cc722f815221022e29de422070459ecdcdedea7f358252a",
+      "header": "t=1796817610,v1=cb9f681176dbf568c2fb72f1a45ff035fff93420c6e5457654db4b0060b16de6,v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": false,
+        "reason": "signature_mismatch"
+      }
+    },
+    {
+      "toleranceSeconds": 300,
+      "name": "malformed_header",
+      "description": "Header without a timestamp.",
+      "secret": "whsec_a61b57d6449441c6fc3535582624a97ef32c95e5345e7792",
+      "header": "v1=7e7376e68d739d45b63ee39325e71d0a10fc423f61d43647d12de437377bb368",
+      "body": "{\"id\":\"evt_5f3a9c2e8b7d4a1f6e0c9b2a\",\"type\":\"deposit.completed\",\"createdAt\":\"2026-12-09T12:00:10Z\",\"livemode\":false,\"data\":{\"deposit\":{\"id\":\"dep_8f2c1e7a9b4d6c3e\",\"livemode\":false,\"status\":\"completed\",\"rail\":\"pix\",\"currency\":\"BRL\",\"amount\":\"500.00\",\"fee\":{\"percent\":\"1.49\",\"fixed\":\"0.00\",\"total\":\"7.45\",\"currency\":\"BRL\"},\"rate\":\"5.50\",\"creditedAmount\":\"89.55\",\"sender\":{\"name\":\"Ana Souza\",\"accountMask\":null,\"stellarAddress\":null,\"memo\":null},\"instructions\":null,\"stellarTxHash\":\"2167bdca02795c1ab0a5344f9428bc9a792104af07704a3db00fccfe1d4b8941\",\"quoteId\":\"quo_2d7e9a1c5b3f8e4a\",\"metadata\":{\"orderId\":\"1001\"},\"expiresAt\":\"2026-12-09T12:30:00Z\",\"createdAt\":\"2026-12-09T12:00:00Z\",\"completedAt\":\"2026-12-09T12:00:10Z\"}}}",
+      "now": 1796817640,
+      "expected": {
+        "valid": false,
+        "reason": "malformed_header"
+      }
+    }
+  ]
+}

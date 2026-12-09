@@ -27,7 +27,9 @@
   "sideEffects": false,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "lint": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit && npm run lint:openapi && npm run check:openapi-types",
+    "lint:openapi": "REDOCLY_TELEMETRY=off REDOCLY_SUPPRESS_UPDATE_NOTICE=true redocly lint",
+    "check:openapi-types": "openapi-typescript && tsc --ignoreConfig --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext .tmp/openapi-types.d.ts",
     "test": "vitest run",
     "prepublishOnly": "npm run lint && npm run test && npm run build"
   },
@@ -45,10 +47,17 @@
   "author": "troqpay",
   "license": "MIT",
   "devDependencies": {
+    "@redocly/cli": "^2.88.0",
+    "openapi-typescript": "^7.13.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6"
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
   }
 }
