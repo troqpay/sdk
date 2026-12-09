@@ -1,7 +1,8 @@
 name: Release
 
-# Publishes @troqpay/sdk to npm with trusted publishing (OIDC): no stored
-# token, and npm adds a provenance statement. Run it by hand from Actions.
+# Stages @troqpay/sdk on npm with trusted publishing (OIDC): no stored token,
+# and npm adds a provenance statement. A maintainer then approves the staged
+# version on npm with two-factor authentication. Run it by hand from Actions.
 on:
   workflow_dispatch:
 
@@ -39,5 +40,5 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Publish
-        run: npm publish --access public --ignore-scripts
+      - name: Stage for approval
+        run: npm stage publish --access public --ignore-scripts
