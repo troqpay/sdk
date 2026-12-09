@@ -5,6 +5,7 @@
  */
 import { DurableObject } from "cloudflare:workers";
 
+import { alarmTime } from "./alarm";
 import { createApp } from "./app";
 import type { Env } from "./env";
 import { runTick } from "./jobs";
@@ -23,11 +24,16 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+/** Sets the alarm for `at` unless it is set sooner (src/alarm.ts). */
+async function wake(storage: DurableObjectStorage, at: number): Promise<void> {
+  const time = alarmTime(await storage.getAlarm(), at, Date.now());
+  if (time !== null) await storage.setAlarm(time);
+}
+
 export class Clock extends DurableObject<Env> {
   /** Runs a cycle at `at`, or earlier if one is already set sooner. */
   async poke(at: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || at < current) await this.ctx.storage.setAlarm(Math.max(at, Date.now()));
+    await wake(this.ctx.storage, at);
   }
 
   async alarm(): Promise<void> {
@@ -38,6 +44,7 @@ export class Clock extends DurableObject<Env> {
       console.error("[clock] cycle failed", error);
       next = Date.now() + 10_000;
     }
-    if (next !== null) await this.ctx.storage.setAlarm(Math.max(next, Date.now() + 250));
+    // A wake-up that a request set during the cycle stays when it is sooner.
+    if (next !== null) await wake(this.ctx.storage, Math.max(next, Date.now() + 250));
   }
 }
