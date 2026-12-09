@@ -4,3 +4,4 @@ node_modules
 test/generated/
 .deps-hash
 .bench
+wrangler.deploy.jsonc
