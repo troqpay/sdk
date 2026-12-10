@@ -2,7 +2,7 @@
 
 The official TypeScript SDK for the TroqPay API. Read balances and the statement, share receiving details, add money by Pix or SPEI, quote and send payments to bank accounts and Stellar wallets, and verify signed webhooks.
 
-**0.2.0 is a preview (testnet).** It is built and tested against the TroqPay sandbox, which runs on Stellar testnet with test money. Versions before 0.2.0 target TroqPay's previous API, which is retired.
+The API is open in production for approved TroqPay accounts, and the whole API runs in a sandbox on Stellar testnet with test money. Some operations are in the sandbox only for now; see [Going live](https://docs.troqpay.com/guides/going-live). Versions before 0.2.0 target TroqPay's previous API, which is retired.
 
 The contract is [`openapi/openapi.yaml`](openapi/openapi.yaml) (OpenAPI 3.1). The SDK's types are generated from it.
 
@@ -239,14 +239,16 @@ Use `type` and `code` in your logic: `message` is for people and can change. On 
 
 ## Going live
 
-Production access is not open yet. When it opens, going live takes these steps:
+Production is open for approved TroqPay accounts. Going live takes these steps:
 
 1. Get your account approved in the TroqPay app.
-2. Create a `tpk_live_` key in the developer settings of the TroqPay app.
+2. Create a `tpk_live_` key in the developer settings of the TroqPay app. It is shown once and is valid for one year.
 3. Swap the key. The SDK picks the production API from the key prefix, so the code stays the same. If you pass `baseUrl` for a local sandbox, drop it.
-4. In production, each payout waits until the account owner approves the payment in the TroqPay app. `payouts.waitFor` returns it with status `awaiting_approval` and its `approvalUrl`, and the `payout.awaiting_approval` event arrives at your webhook endpoints.
+4. In production, each payout waits until the account owner approves it in the TroqPay app, within 24 hours. `payouts.waitFor` returns it with status `awaiting_approval` and its `approvalUrl`. Until webhooks open in production, follow the payout by reading it.
 5. Rehearse that path in the sandbox: a payout with an amount ending in `.99` waits in `awaiting_approval` until you call `sandbox.approvePayout`.
-6. Production moves real money at real exchange rates, and `sandbox.*` calls do not exist there.
+6. Production moves real money at real exchange rates, and `sandbox.*` calls do not exist there. Deposits, receiving details, the statement and webhooks answer 501 `not_available_yet` in production for now.
+
+See [Going live](https://docs.troqpay.com/guides/going-live) for what production has today and what it checks.
 
 ## Development
 
