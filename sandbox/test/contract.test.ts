@@ -177,6 +177,14 @@ const tests: Record<string, () => Promise<void>> = {
     expect(spei.json.account).toEqual({ mask: "••••7198", bankName: "BBVA MEXICO", pixKeyType: null });
     const invalid = await op("createRecipient", "/recipients", { key, body: { ...SPEI_RECIPIENT, clabe: "012180001183597190" } });
     expect(invalid.status).toBe(400);
+    // The account's own wallet is never a recipient, as in production (10/12).
+    const details = await op("listReceivingDetails", "/receiving-details", { key });
+    const own = ((details.json.data as Json[])[0]!.details as Json).address as string;
+    const refused = await op("createRecipient", "/recipients", {
+      key, body: { type: "stellar", name: "Own wallet", relationship: "self", address: own },
+    });
+    expect(refused.status).toBe(422);
+    expect((refused.json.error as Json).code).toBe("recipient_is_own_wallet");
   },
 
   async listRecipients() {

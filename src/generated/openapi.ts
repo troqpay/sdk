@@ -303,7 +303,7 @@ export interface paths {
          * Create a payout
          * @description Pays a recipient from your USDC balance. Send a `quoteId`, or a `recipientId` with `sourceAmount` (bank and Pix) or `targetAmount` (USDC to a Stellar wallet), and TroqPay quotes it for you.
          *
-         *     In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`. In the sandbox, it starts as `processing` and completes on its own, except an amount ending in `.99`, which starts as `awaiting_approval` and waits until you call `approveSandboxPayout`.
+         *     In production, the payout starts as `awaiting_approval`. The account owner approves the payment in the TroqPay app, from the list of payments or from `approvalUrl`, or declines it, and the payout becomes `cancelled`. A payout that waits 24 hours becomes `expired`. In the sandbox, it starts as `processing` and completes on its own, except an amount ending in `.99`, which starts as `awaiting_approval` and waits until you call `approveSandboxPayout`.
          *
          *     A bank or Pix payment to someone else needs a `purpose`. A payment to an account TroqPay verified as the holder's own does not.
          */
@@ -951,7 +951,7 @@ export interface components {
              *     - 403 `auth_error`: `missing_scope`, `account_restricted`.
              *     - 404 `not_found_error`: `resource_not_found`, `route_not_found`.
              *     - 409 `conflict_error`: `idempotency_key_reused`, `idempotency_in_progress`, `quote_already_used`, `recipient_exists`, `payout_not_cancellable`, `payout_not_awaiting_approval` (sandbox only), `receipt_not_available`.
-             *     - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`.
+             *     - 422 `business_error`: `insufficient_balance`, `quote_expired`, `amount_out_of_range`, `amount_type_not_supported`, `rail_not_available`, `purpose_required`, `recipient_account_not_found`, `recipient_missing_trustline`, `recipient_memo_required`, `recipient_is_own_wallet`.
              *     - 429 `rate_limit_error`: `rate_limited`.
              *     - 500 `internal_error`: `internal_error`.
              *     - 501 `business_error`: `not_available_yet` (production only, for operations that are not open yet).
@@ -1539,7 +1539,7 @@ export interface components {
             recipientId: string;
             /** @description For bank and Pix payouts. The USDC that leaves your balance, fee included. */
             sourceAmount?: components["schemas"]["DecimalAmount"];
-            /** @description For USDC sent to a Stellar wallet. The USDC the wallet receives. The fee is added on top. */
+            /** @description For USDC sent to a Stellar wallet. The USDC the wallet receives, with up to 6 decimal places in production. The fee is added on top. */
             targetAmount?: components["schemas"]["DecimalAmount"];
         };
         /**
@@ -1863,7 +1863,7 @@ export interface components {
             recipientId?: string;
             /** @description For bank and Pix payouts. The USDC that leaves your balance, fee included. */
             sourceAmount?: components["schemas"]["DecimalAmount"];
-            /** @description For USDC sent to a Stellar wallet. The USDC the wallet receives. The fee is added on top. */
+            /** @description For USDC sent to a Stellar wallet. The USDC the wallet receives, with up to 6 decimal places in production. The fee is added on top. */
             targetAmount?: components["schemas"]["DecimalAmount"];
             /** @description Required for a bank or Pix payment to someone else. */
             purpose?: components["schemas"]["PaymentPurpose"];

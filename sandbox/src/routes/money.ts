@@ -240,6 +240,9 @@ function registerQuotes(app: Hono<AppEnv>): void {
         throw invalidField("sourceAmount", "invalid_amounts", "Send exactly one of sourceAmount or targetAmount.");
       }
       const recipient = await loadRecipient(c, body.recipientId);
+      if (recipient.type === "stellar" && recipient.stellar_address === account.wallet_address) {
+        throw ownWalletRefusal();
+      }
       const price = pricePayout(recipient.type, body);
       row = payoutQuoteRow(account.id, recipient, price, now);
     }
@@ -479,6 +482,7 @@ async function stellarRecipientRow(
       input.memo.type === "id" ? "A memo id is a whole number up to 18446744073709551615, without leading zeros." : "A text memo has up to 28 bytes.",
     );
   }
+  if (input.address === c.get("account").wallet_address) throw ownWalletRefusal();
   const db = c.get("db");
   const duplicate = await db.first<{ id: string }>(
     `SELECT id FROM recipients WHERE account_id = ? AND type = 'stellar' AND stellar_address = ?
@@ -515,6 +519,11 @@ async function stellarRecipientRow(
     stellar_address: input.address,
     stellar_memo: input.memo ? JSON.stringify(input.memo) : null,
   };
+}
+
+/** The account's own wallet is never a destination, as in production (10/12). */
+function ownWalletRefusal() {
+  return business("recipient_is_own_wallet", "This wallet belongs to this account. Use a wallet outside this account.");
 }
 
 function registerRecipients(app: Hono<AppEnv>): void {
@@ -641,6 +650,9 @@ function registerPayouts(app: Hono<AppEnv>): void {
       throw invalidField("recipientId", "required", "Send a quoteId, or a recipientId with an amount.");
     }
     const recipient = await loadRecipient(c, recipientId);
+    if (recipient.type === "stellar" && recipient.stellar_address === account.wallet_address) {
+      throw ownWalletRefusal();
+    }
     const type = recipient.type as RecipientType;
     let price: PayoutPrice;
     if (quote) {
