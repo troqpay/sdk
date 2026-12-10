@@ -366,8 +366,6 @@ export interface paths {
         /**
          * List webhook endpoints
          * @description Returns your webhook endpoints, without their secrets.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listWebhookEndpoints"];
         put?: never;
@@ -375,7 +373,9 @@ export interface paths {
          * Create a webhook endpoint
          * @description Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
          *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
+         *     The account owners get an email about every new endpoint address, and the endpoint shows in the developer settings of the TroqPay app, where an owner or administrator can delete it.
+         *
+         *     In production, an endpoint takes payout events for now. Deposit events answer 400 `not_available_yet` until deposits open there.
          */
         post: operations["createWebhookEndpoint"];
         delete?: never;
@@ -394,8 +394,6 @@ export interface paths {
         /**
          * Get a webhook endpoint
          * @description Returns one webhook endpoint, without its secret.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getWebhookEndpoint"];
         put?: never;
@@ -403,8 +401,6 @@ export interface paths {
         /**
          * Delete a webhook endpoint
          * @description Removes the endpoint. TroqPay stops sending events to it.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         delete: operations["deleteWebhookEndpoint"];
         options?: never;
@@ -412,8 +408,6 @@ export interface paths {
         /**
          * Update a webhook endpoint
          * @description Changes the URL, the events, the description, or turns the endpoint on or off.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         patch: operations["updateWebhookEndpoint"];
         trace?: never;
@@ -430,8 +424,6 @@ export interface paths {
         /**
          * Rotate the signing secret
          * @description Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["rotateWebhookEndpointSecret"];
         delete?: never;
@@ -450,8 +442,6 @@ export interface paths {
         /**
          * List events
          * @description Returns events, newest first.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["listEvents"];
         put?: never;
@@ -472,8 +462,6 @@ export interface paths {
         /**
          * Get an event
          * @description Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         get: operations["getEvent"];
         put?: never;
@@ -496,8 +484,6 @@ export interface paths {
         /**
          * Resend an event
          * @description Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
-         *
-         *     Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
          */
         post: operations["resendEvent"];
         delete?: never;
@@ -1971,6 +1957,7 @@ export interface components {
         Event: components["schemas"]["DepositEvent"] | components["schemas"]["PayoutEvent"];
         /** @description An event with its webhook deliveries. */
         EventDetail: components["schemas"]["Event"] & {
+            /** @description In production, one entry per endpoint, with its latest attempt. The sandbox lists every attempt. */
             deliveries: components["schemas"]["WebhookDelivery"][];
         };
         WebhookDelivery: {
@@ -1982,7 +1969,7 @@ export interface components {
             status: "pending" | "succeeded" | "failed";
             /** @description The HTTP status your endpoint answered. Null if it did not answer. */
             responseStatus: number | null;
-            /** @description The exact request TroqPay sent. Verify the signature with `body` as the raw body. */
+            /** @description The request TroqPay sent, with the signature of the attempt. Verify the signature with `body` as the raw body. */
             request: {
                 headers: {
                     [key: string]: string;
@@ -3103,7 +3090,6 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createWebhookEndpoint: {
@@ -3151,7 +3137,6 @@ export interface operations {
             409: components["responses"]["Conflict"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getWebhookEndpoint: {
@@ -3181,7 +3166,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     deleteWebhookEndpoint: {
@@ -3217,7 +3201,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     updateWebhookEndpoint: {
@@ -3257,7 +3240,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     rotateWebhookEndpointSecret: {
@@ -3287,7 +3269,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     listEvents: {
@@ -3327,7 +3308,6 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     getEvent: {
@@ -3357,7 +3337,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     resendEvent: {
@@ -3400,7 +3379,6 @@ export interface operations {
             404: components["responses"]["NotFound"];
             429: components["responses"]["TooManyRequests"];
             500: components["responses"]["InternalError"];
-            501: components["responses"]["NotAvailableInProduction"];
         };
     };
     createSandboxAccount: {

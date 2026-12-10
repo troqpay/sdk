@@ -19,9 +19,9 @@ info:
 
     An API key never moves money on its own. In production, a payout you create with the API waits with status `awaiting_approval` until the account owner approves the payment in the TroqPay app. In the sandbox, payouts complete on their own, except an amount ending in `.99`, which waits in `awaiting_approval` until you call `approveSandboxPayout`, so you can rehearse the production path.
 
-    ## Production at launch
+    ## Production
 
-    Production opens with `getAccount`, `listBalances`, `createRecipient`, `listRecipients`, `getRecipient`, `createQuote` (payout quotes), `createPayout`, `listPayouts` and `getPayout`, and keys with the `read`, `recipients:write` and `payouts:write` scopes. Until the other operations open there, they answer 501 `not_available_yet`; all of them work in the sandbox. Until webhooks open in production, follow a payout by reading it.
+    Production has `getAccount`, `listBalances`, `createRecipient`, `listRecipients`, `getRecipient`, `createQuote` (payout quotes), `createPayout`, `listPayouts` and `getPayout`, the webhook endpoints (`createWebhookEndpoint`, `listWebhookEndpoints`, `getWebhookEndpoint`, `updateWebhookEndpoint`, `deleteWebhookEndpoint` and `rotateWebhookEndpointSecret`) and the events (`listEvents`, `getEvent` and `resendEvent`), for keys with the `read`, `recipients:write`, `payouts:write` and `webhooks:write` scopes. In production, webhooks send payout events; deposit events come when deposits open there. Until the other operations open in production, they answer 501 `not_available_yet`; all of them work in the sandbox.
 
     ## Authentication and scopes
 
@@ -103,6 +103,8 @@ tags:
       After you rotate a secret, deliveries carry two `v1` values for 24 hours: one for the new secret and one for the previous one.
 
       Answer with any 2xx status within 5 seconds. Any other answer, or no answer in time, is a failure. TroqPay tries a failed delivery again after 1, 5, 15 and 60 minutes. Use the event `id` to ignore a delivery you already processed.
+
+      In production, deliveries go out in rounds a few minutes apart, so an event or a retry can arrive a few minutes after it is due. Each event type is sent at most once per payout, and events are kept for 30 days.
   - name: Sandbox
     x-troqpay-environment: sandbox
     description: |
@@ -1201,7 +1203,9 @@ paths:
       description: |
         Adds a URL that receives the events you choose. The response has the signing secret. It is shown only once.
 
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
+        The account owners get an email about every new endpoint address, and the endpoint shows in the developer settings of the TroqPay app, where an owner or administrator can delete it.
+
+        In production, an endpoint takes payout events for now. Deposit events answer 400 `not_available_yet` until deposits open there.
       tags:
         - Webhook endpoints
       security:
@@ -1247,15 +1251,11 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
     get:
       operationId: listWebhookEndpoints
       summary: List webhook endpoints
       description: |
         Returns your webhook endpoints, without their secrets.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1284,16 +1284,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /webhook-endpoints/{webhookEndpointId}:
     get:
       operationId: getWebhookEndpoint
       summary: Get a webhook endpoint
       description: |
         Returns one webhook endpoint, without its secret.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1321,15 +1317,11 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
     patch:
       operationId: updateWebhookEndpoint
       summary: Update a webhook endpoint
       description: |
         Changes the URL, the events, the description, or turns the endpoint on or off.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1367,15 +1359,11 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
     delete:
       operationId: deleteWebhookEndpoint
       summary: Delete a webhook endpoint
       description: |
         Removes the endpoint. TroqPay stops sending events to it.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1406,16 +1394,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /webhook-endpoints/{webhookEndpointId}/rotate-secret:
     post:
       operationId: rotateWebhookEndpointSecret
       summary: Rotate the signing secret
       description: |
         Creates a new signing secret, shown only once. For 24 hours, deliveries are signed with both the new and the previous secret.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Webhook endpoints
       security:
@@ -1443,16 +1427,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /events:
     get:
       operationId: listEvents
       summary: List events
       description: |
         Returns events, newest first.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1493,16 +1473,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /events/{eventId}:
     get:
       operationId: getEvent
       summary: Get an event
       description: |
         Returns one event with its webhook deliveries. Each delivery keeps the exact request TroqPay sent, so you can check the signature even when your URL is not public.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1530,16 +1506,12 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /events/{eventId}/resend:
     post:
       operationId: resendEvent
       summary: Resend an event
       description: |
         Delivers the event again now, to one endpoint or to every endpoint subscribed to its type. The body and the event `id` stay the same; the signature is new.
-
-        Production: not open yet. This operation answers 501 `not_available_yet` in production until it opens, and works in the sandbox.
       tags:
         - Events
       security:
@@ -1578,8 +1550,6 @@ paths:
           $ref: "#/components/responses/TooManyRequests"
         "500":
           $ref: "#/components/responses/InternalError"
-        "501":
-          $ref: "#/components/responses/NotAvailableInProduction"
   /sandbox/accounts:
     post:
       operationId: createSandboxAccount
@@ -4500,6 +4470,7 @@ components:
           properties:
             deliveries:
               type: array
+              description: In production, one entry per endpoint, with its latest attempt. The sandbox lists every attempt.
               items:
                 $ref: "#/components/schemas/WebhookDelivery"
     WebhookDelivery:
@@ -4536,7 +4507,7 @@ components:
           description: The HTTP status your endpoint answered. Null if it did not answer.
         request:
           type: object
-          description: The exact request TroqPay sent. Verify the signature with `body` as the raw body.
+          description: The request TroqPay sent, with the signature of the attempt. Verify the signature with `body` as the raw body.
           required:
             - headers
             - body
