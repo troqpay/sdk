@@ -262,6 +262,10 @@ npm run build
 - `npm run generate:types` regenerates `src/generated/openapi.ts` from the contract. Commit it: `npm run lint` fails when it is out of date.
 - `npm run e2e` starts the offline sandbox of this repository on free ports (Node.js 22), runs `examples/quickstart.ts` unchanged, and checks USDC between two accounts, approval, signed webhooks, pagination and errors. To run the same tests against another sandbox: `TROQPAY_E2E_BASE_URL=https://sandbox.troqpay.com npm run e2e`.
 
+## Trademarks
+
+This SDK is independent software, not affiliated with, sponsored or endorsed by the Stellar Development Foundation. “Stellar” is a trademark of the Stellar Development Foundation.
+
 ## License
 
 MIT
