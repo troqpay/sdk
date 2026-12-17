@@ -7,8 +7,23 @@
  */
 import { Account, Address, Asset, Keypair, Memo, Operation, TransactionBuilder, scValToBigInt, xdr } from "@stellar/stellar-base";
 
+import { toUnits } from "../lib/money";
 import { NETWORK_PASSPHRASE } from "./network";
 import type { RpcEvent } from "./rpc";
+
+/** Stellar amounts are int64 stroops: at most 922,337,203,685.4775807. */
+const MAX_STELLAR_UNITS = 9_223_372_036_854_775_807n;
+
+/**
+ * Whether Stellar takes this amount in a payment: a decimal with at most 7
+ * places, above zero and within int64. Anything else can never be sent, so
+ * the clock fails it at once instead of retrying it.
+ */
+export function isSendableAmount(amount: string | null): boolean {
+  if (amount === null || !/^\d{1,19}(\.\d{1,7})?$/u.test(amount)) return false;
+  const units = toUnits(amount);
+  return units > 0n && units <= MAX_STELLAR_UNITS;
+}
 
 export type StellarMemo = { type: "text" | "id"; value: string };
 

@@ -28,6 +28,33 @@ export function registerInternal(app: Hono<AppEnv>): void {
     c.json({ name: "TroqPay API sandbox", network: NETWORK_ID, mode: stellarMode(c.env), docs: "https://docs.troqpay.com" }),
   );
 
+  /**
+   * For the uptime monitor: 503 when work waits longer than it ever should.
+   * A movement still on its way to the chain after 10 minutes, a simulated
+   * payment due 10 minutes ago, or a webhook due 15 minutes ago means the
+   * clock is stuck. Says which part, never what or whose.
+   */
+  app.get("/health", async (c) => {
+    const now = c.get("now");
+    const row = await c.get("db").first<{ chain: number | null; due: number | null; webhooks: number | null }>(
+      `SELECT
+         (SELECT MIN(created_at) FROM chain_ops WHERE status IN ('pending', 'submitted')) AS chain,
+         (SELECT MIN(t) FROM (SELECT MIN(due_at) AS t FROM deposits WHERE due_at IS NOT NULL
+                              UNION ALL SELECT MIN(due_at) FROM payouts WHERE due_at IS NOT NULL)) AS due,
+         (SELECT MIN(next_attempt_at) FROM deliveries WHERE status = 'pending') AS webhooks`,
+    );
+    const state = (since: number | null | undefined, limitMs: number) =>
+      since !== null && since !== undefined && since < now - limitMs ? "stalled" : "ok";
+    const checks = {
+      chain: state(row?.chain, 10 * 60_000),
+      clock: state(row?.due, 10 * 60_000),
+      webhooks: state(row?.webhooks, 15 * 60_000),
+    };
+    const ok = Object.values(checks).every((value) => value === "ok");
+    c.header("Cache-Control", "no-store");
+    return c.json({ status: ok ? "ok" : "degraded", checks }, ok ? 200 : 503);
+  });
+
   /** SEP-1: describes the test USDC, so wallets show where it comes from. */
   app.get("/.well-known/stellar.toml", async (c) => {
     const issuer = await issuerKeypair(c.env);

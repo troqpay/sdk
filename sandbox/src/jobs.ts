@@ -7,7 +7,15 @@
  */
 import { Keypair } from "@stellar/stellar-base";
 
-import { buildBatchTransaction, assetContractId, operationCount, parseTransferEvent, warmUpSigning, type BatchOp } from "./chain/batch";
+import {
+  buildBatchTransaction,
+  assetContractId,
+  isSendableAmount,
+  operationCount,
+  parseTransferEvent,
+  warmUpSigning,
+  type BatchOp,
+} from "./chain/batch";
 import { issuerKeypair, newWalletKeypair, testUsdc } from "./chain/keys";
 import {
   accountSequence,
@@ -40,7 +48,8 @@ import { activeRestore, advanceRestore, startRestore } from "./restore";
 warmUpSigning();
 
 export type TickDeps = { fetch: FetchFn };
-export type TickResult = { next: number | null; processed: Record<string, number>; queries: number };
+/** `errors`: the steps that failed in this cycle. The other steps still ran. */
+export type TickResult = { next: number | null; processed: Record<string, number>; queries: number; errors: string[] };
 
 const DUE_PER_CYCLE = 8;
 const DELIVERIES_PER_CYCLE = 10;
@@ -220,10 +229,21 @@ async function settleTestnet(cycle: Cycle): Promise<void> {
     cycle.soon = true;
     return;
   }
-  const pending = await cycle.db.all<OpRow>(
+  const queued = await cycle.db.all<OpRow>(
     "SELECT * FROM chain_ops WHERE status = 'pending' ORDER BY created_at LIMIT ?",
     OPS_PER_CYCLE * 3,
   );
+  // A movement Stellar can never take fails now, on its own; the rest go on.
+  const unsendable = queued.filter((op) => op.kind !== "create_wallet" && !isSendableAmount(op.amount));
+  if (unsendable.length > 0) {
+    for (const op of unsendable) {
+      cycle.writes.add("UPDATE chain_ops SET status = 'failed', tx_hash = NULL WHERE id = ?", op.id);
+    }
+    await cycle.writes.commit();
+    count(cycle, "unsendableOps", unsendable.length);
+    cycle.soon = true;
+  }
+  const pending = queued.filter((op) => !unsendable.includes(op));
   if (pending.length === 0) return;
   const wallets = [...new Set(pending.map((op) => op.wallet_address))];
   const walletRows = await cycle.db.all<{ address: string; secret_enc: string; status: string }>(
@@ -245,13 +265,25 @@ async function settleTestnet(cycle: Cycle): Promise<void> {
       walletKeys.set(row.address, Keypair.fromSecret(await decryptSecret(row.secret_enc, env.WALLET_KEY, false)));
     }
   }
-  const { envelope, hash } = buildBatchTransaction({
-    issuer,
-    sequence,
-    asset: testUsdc(issuer.publicKey()),
-    ops: batch.map(toBatchOp),
-    walletKeys,
-  });
+  let built: { envelope: string; hash: string };
+  try {
+    built = buildBatchTransaction({
+      issuer,
+      sequence,
+      asset: testUsdc(issuer.publicKey()),
+      ops: batch.map(toBatchOp),
+      walletKeys,
+    });
+  } catch (error) {
+    // The transaction cannot be built: same as a refused batch, one
+    // movement at a time until the one that cannot go fails alone.
+    console.error("[clock] batch could not be built", error);
+    retryOrFail(cycle, batch);
+    await cycle.writes.commit();
+    cycle.soon = true;
+    return;
+  }
+  const { envelope, hash } = built;
   const sent = await sendTransaction(env, cycle.fetch, envelope);
   if (sent.status === "PENDING" || sent.status === "DUPLICATE") {
     for (const op of batch) {
@@ -488,20 +520,39 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     soon: false,
     restoring: false,
   };
-  await advanceDeposits(cycle);
-  await advancePayouts(cycle);
-  if (cycle.mode === "offline") await settleOffline(cycle);
+  // Each step on its own: one that fails drops what it had not committed and
+  // the cycle goes on, so a stuck movement never stops webhooks or deposits.
+  const errors: string[] = [];
+  const step = async (name: string, run: () => Promise<void>) => {
+    try {
+      await run();
+    } catch (error) {
+      cycle.writes.discard();
+      cycle.soon = true;
+      errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`[clock] ${name} failed`, error);
+    }
+  };
+  await step("deposits", () => advanceDeposits(cycle));
+  await step("payouts", () => advancePayouts(cycle));
+  if (cycle.mode === "offline") await step("chain", () => settleOffline(cycle));
   else {
-    await settleTestnet(cycle);
-    await ingestExternalUsdc(cycle);
-    if (!cycle.restoring) await fillWalletPool(cycle);
+    await step("chain", () => settleTestnet(cycle));
+    await step("incoming", () => ingestExternalUsdc(cycle));
+    if (!cycle.restoring) await step("wallets", () => fillWalletPool(cycle));
   }
-  await applySettlements(cycle);
-  if (hasBudget(cycle)) {
-    const delivered = await deliverDue(db, cycle.writes, { now, limit: DELIVERIES_PER_CYCLE, fetch: deps.fetch });
+  await step("settlements", () => applySettlements(cycle));
+  await step("webhooks", async () => {
+    if (!hasBudget(cycle)) return;
+    const delivered = await deliverDue(db, cycle.writes, {
+      now,
+      limit: DELIVERIES_PER_CYCLE,
+      fetch: deps.fetch,
+      allowPrivateUrls: cycle.mode === "offline",
+    });
     await cycle.writes.commit();
     if (delivered === DELIVERIES_PER_CYCLE) cycle.soon = true;
     count(cycle, "deliveries", delivered);
-  }
-  return { next: await nextDue(cycle), processed: cycle.processed, queries: db.used };
+  });
+  return { next: await nextDue(cycle), processed: cycle.processed, queries: db.used, errors };
 }

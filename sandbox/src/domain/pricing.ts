@@ -16,6 +16,19 @@ import {
 } from "../lib/money";
 
 export type Currency = "USDC" | "USD" | "EUR" | "BRL" | "MXN" | "ARS";
+
+/**
+ * The largest amount one deposit, quote or payout takes, in its own
+ * currency. Card networks and most payment APIs stop at eight digits; the
+ * sandbox does too, so no amount reaches the chain that Stellar cannot carry.
+ */
+export const MAX_OPERATION_AMOUNT = "1000000.00";
+
+function checkWithinLimit(units: bigint, currency: Currency): void {
+  if (units > toUnits(MAX_OPERATION_AMOUNT)) {
+    throw business("amount_out_of_range", `The amount must be at most ${MAX_OPERATION_AMOUNT} ${currency}.`);
+  }
+}
 export type DepositRail = "pix" | "spei" | "ach" | "wire" | "swift" | "sepa" | "stellar";
 export type RecipientType = "pix" | "spei" | "ach" | "wire" | "swift" | "sepa" | "ar_transfer" | "stellar";
 
@@ -93,6 +106,7 @@ export function priceDeposit(rail: DepositRail, amountText: string): DepositPric
   const rule = DEPOSIT_FEES[rail];
   const decimals = rule.currency === "USDC" ? 7 : 2;
   const amount = roundDown(toUnits(amountText), decimals);
+  checkWithinLimit(amount, rule.currency);
   if (rule.currency === "USDC") {
     return {
       currency: "USDC",
@@ -151,6 +165,7 @@ export function pricePayout(
     }
     const target = toUnits(amounts.targetAmount);
     if (target <= 0n) throw business("amount_out_of_range", "The amount must be greater than zero.");
+    checkWithinLimit(target, "USDC");
     const fee = toUnits(rule.fixedUsd);
     return {
       currency: "USDC",
@@ -165,6 +180,7 @@ export function pricePayout(
     throw business("amount_type_not_supported", "Bank and Pix payouts are quoted by sourceAmount.");
   }
   const source = roundDown(toUnits(amounts.sourceAmount), 2);
+  checkWithinLimit(source, "USDC");
   const fixed = toUnits(rule.fixedUsd);
   let total = roundHalfUp(percentOf(source, rule.percent), 2) + fixed;
   if (rule.minimumFee !== undefined) {

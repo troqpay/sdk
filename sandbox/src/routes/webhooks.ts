@@ -9,11 +9,11 @@ import {
   type EventRow,
   type WebhookEndpointRow,
 } from "../domain/model";
-import { addDelivery, EVENT_TYPES } from "../domain/webhooks";
+import { addDelivery, EVENT_TYPES, isPublicWebhookUrl, MAX_WEBHOOK_ENDPOINTS, RESENDS_PER_HOUR } from "../domain/webhooks";
 import { stellarMode } from "../env";
-import { auth, idempotent, parseQuery, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
+import { auth, checkRate, idempotent, parseQuery, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
-import { invalidField, notFound } from "../lib/errors";
+import { conflict, invalidField, notFound } from "../lib/errors";
 import { page, pageFilters, pageQuery } from "../lib/pagination";
 import { iso, newId, parseJson, randomBytes, toHex } from "../lib/util";
 
@@ -36,6 +36,10 @@ function checkUrl(c: Ctx, value: string): string {
   const offline = stellarMode(c.env) === "offline";
   if (url.protocol !== "https:" && !(offline && url.protocol === "http:")) {
     throw invalidField("url", "https_required", "Use an HTTPS URL.");
+  }
+  // Offline mode runs on a local network (plan B), so local addresses stay allowed there.
+  if (!offline && !isPublicWebhookUrl(url)) {
+    throw invalidField("url", "url_not_public", "Use a public HTTPS URL. Local and private addresses are not allowed.");
   }
   return url.toString();
 }
@@ -65,6 +69,13 @@ export function registerWebhooks(app: Hono<AppEnv>): void {
       z.object({ url: z.string().max(2048), events: eventTypes, description: z.string().max(200).optional() }),
     );
     const now = c.get("now");
+    const existing = await c.get("db").first<{ total: number }>(
+      "SELECT COUNT(*) AS total FROM webhook_endpoints WHERE account_id = ? AND deleted_at IS NULL",
+      c.get("account").id,
+    );
+    if ((existing?.total ?? 0) >= MAX_WEBHOOK_ENDPOINTS) {
+      throw conflict("limit_reached", `An account has at most ${MAX_WEBHOOK_ENDPOINTS} webhook endpoints. Delete one to add another.`);
+    }
     const row: WebhookEndpointRow = {
       id: newId("we"),
       account_id: c.get("account").id,
@@ -210,6 +221,7 @@ export function registerWebhooks(app: Hono<AppEnv>): void {
     const body = await readBody(c, z.object({ endpointId: z.string().min(1).optional() }), { optional: true });
     const db = c.get("db");
     const account = c.get("account");
+    checkRate(`resend:${account.id}`, RESENDS_PER_HOUR, 3_600_000, c.get("now"));
     const event = await db.first<EventRow>("SELECT * FROM events WHERE id = ? AND account_id = ?", c.req.param("eventId"), account.id);
     if (!event) throw notFound("event");
     const endpoints = await db.all<WebhookEndpointRow>(

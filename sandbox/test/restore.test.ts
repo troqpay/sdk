@@ -70,7 +70,8 @@ type CycleOptions = { env?: Env; stepMs?: number; max?: number };
 async function cycle(chain: FakeTestnet, options: CycleOptions = {}): Promise<void> {
   now += options.stepMs ?? 2_000;
   try {
-    await runTick(options.env ?? testnet(), now, { fetch: chain.fetch });
+    // A step that fails is reported in the result; the rest of the cycle runs.
+    failures.push(...(await runTick(options.env ?? testnet(), now, { fetch: chain.fetch })).errors);
   } catch (error) {
     failures.push(error);
   }
@@ -241,7 +242,8 @@ describe("testnet reset", () => {
   it("restores nothing on a sandbox that was never bootstrapped", async () => {
     const chain = new FakeTestnet(issuer.publicKey(), asset);
     await testnetAccount("Ana Souza");
-    await expect(runTick(testnet(), (now += 2_000), { fetch: chain.fetch })).rejects.toThrow(/bootstrap/u);
+    const result = await runTick(testnet(), (now += 2_000), { fetch: chain.fetch });
+    expect(result.errors.join("\n")).toMatch(/bootstrap/u);
     expect(await value<number>("SELECT COUNT(*) AS value FROM testnet_restores")).toBe(0);
     expect(await restore()).toBeNull();
   });

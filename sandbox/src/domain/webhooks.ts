@@ -27,6 +27,53 @@ export const EVENT_TYPES = [
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
+/** Endpoints per account and resends per account and hour, as in production. */
+export const MAX_WEBHOOK_ENDPOINTS = 10;
+export const RESENDS_PER_HOUR = 300;
+
+/** IPv4 ranges that are not the public internet (loopback, private, link-local, reserved). */
+const PRIVATE_IPV4: ReadonlyArray<readonly [number, number]> = [
+  [0x00000000, 8], [0x0a000000, 8], [0x64400000, 10], [0x7f000000, 8], [0xa9fe0000, 16], [0xac100000, 12],
+  [0xc0000000, 24], [0xc0000200, 24], [0xc0a80000, 16], [0xc6120000, 15], [0xc6336400, 24], [0xcb007100, 24],
+  [0xe0000000, 4], [0xf0000000, 4],
+];
+
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/u.test(part) || Number(part) > 255)) return false;
+  const value = parts.reduce((total, part) => total * 256 + Number(part), 0);
+  return PRIVATE_IPV4.some(([base, bits]) => Math.floor(value / 2 ** (32 - bits)) === Math.floor(base / 2 ** (32 - bits)));
+}
+
+/** Only global unicast IPv6 (2000::/3), without documentation, 6to4 and Teredo. */
+function isPrivateIpv6(host: string): boolean {
+  const [head = "", tail = ""] = host.split("::");
+  const groups = [...head.split(":").filter(Boolean)];
+  const rest = tail.split(":").filter(Boolean);
+  const words = [...groups, ...Array(Math.max(0, 8 - groups.length - rest.length)).fill("0"), ...rest].map((word) =>
+    word.includes(".") ? 0 : Number.parseInt(word, 16),
+  );
+  const [first = 0, second = 0] = words;
+  if ((first & 0xe000) !== 0x2000) return true;
+  return first === 0x2002 || (first === 0x2001 && (second === 0x0db8 || second === 0));
+}
+
+/**
+ * Whether a webhook URL points at the public internet: no credentials in it,
+ * no local names and no address of a private, loopback or link-local range.
+ * Names are not resolved here; the Workers network does not reach private
+ * networks either.
+ */
+export function isPublicWebhookUrl(url: URL): boolean {
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/u, "");
+  if (host.startsWith("[")) return !isPrivateIpv6(host.slice(1, -1));
+  if (isPrivateIpv4(host)) return false;
+  if (/^\d+(\.\d+){3}$/u.test(host)) return true;
+  const local = ["localhost", "local", "internal", "localdomain", "lan", "home.arpa", "intranet"];
+  return host.includes(".") && !local.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
 /** Retries after a failed attempt: +1, +5, +15 and +60 minutes, 5 attempts in all. */
 export const RETRY_DELAYS_MS = [60_000, 300_000, 900_000, 3_600_000] as const;
 export const DELIVERY_TIMEOUT_MS = 5_000;
@@ -122,7 +169,7 @@ type DueDelivery = DeliveryRow &
 export async function deliverDue(
   db: Db,
   writes: Writes,
-  input: { now: number; limit: number; fetch: typeof fetch },
+  input: { now: number; limit: number; fetch: typeof fetch; allowPrivateUrls?: boolean },
 ): Promise<number> {
   const due = await db.all<DueDelivery>(
     `SELECT d.*, e.body, w.url, w.secret, w.previous_secret, w.previous_secret_expires_at, w.enabled, w.deleted_at
@@ -136,7 +183,9 @@ export async function deliverDue(
   );
   await Promise.all(
     due.map(async (delivery) => {
-      if (delivery.enabled !== 1 || delivery.deleted_at !== null) {
+      // An endpoint saved before the address rule is not called either.
+      const blocked = !input.allowPrivateUrls && !isPublicWebhookUrl(new URL(delivery.url));
+      if (delivery.enabled !== 1 || delivery.deleted_at !== null || blocked) {
         writes.add("UPDATE deliveries SET status = 'failed', next_attempt_at = NULL WHERE id = ?", delivery.id);
         return;
       }

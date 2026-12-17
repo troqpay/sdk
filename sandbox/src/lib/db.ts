@@ -56,4 +56,9 @@ export class Writes {
   async commit(): Promise<void> {
     await this.db.batch(this.statements.splice(0));
   }
+
+  /** Drops what was collected and not committed (a step that failed halfway). */
+  discard(): void {
+    this.statements.splice(0);
+  }
 }
