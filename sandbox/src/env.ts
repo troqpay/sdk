@@ -17,6 +17,9 @@ export interface Env {
   WALLET_BATCH_SIZE?: string;
   /** Ready wallets the clock keeps for new accounts. */
   POOL_TARGET?: string;
+  /** New sandbox accounts across all servers, per hour and per day. */
+  SIGNUPS_PER_HOUR?: string;
+  SIGNUPS_PER_DAY?: string;
   /** Secrets (wrangler secret put). Test values only. */
   ISSUER_SECRET?: string;
   WALLET_KEY?: string;

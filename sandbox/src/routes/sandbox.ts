@@ -2,7 +2,7 @@
 import type { Hono } from "hono";
 import { z } from "zod";
 
-import { createSandboxAccount } from "../domain/accounts";
+import { createSandboxAccount, signupCapacity } from "../domain/accounts";
 import { emitDeposit, insertDeposit, processPayout, type Flow } from "../domain/flows";
 import { serializeAccount, serializeDeposit, serializePayout, type DepositRow, type PayoutRow, type RecipientRow } from "../domain/model";
 import { priceDeposit, type DepositRail } from "../domain/pricing";
@@ -10,7 +10,7 @@ import { scenarioFor } from "../domain/special";
 import { simulationDelayMs } from "../env";
 import { auth, checkRate, idempotent, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
-import { business, conflict, invalidField, notFound } from "../lib/errors";
+import { ApiError, business, conflict, invalidField, notFound } from "../lib/errors";
 import { format, formatUsdc } from "../lib/money";
 import { newId } from "../lib/util";
 
@@ -40,6 +40,12 @@ export function registerSandbox(app: Hono<AppEnv>): void {
         country: z.string().regex(/^[A-Z]{2}$/u, "Use an ISO 3166-1 alpha-2 code.").optional(),
       }),
     );
+    const capacity = await signupCapacity(c.get("db"), c.env, c.get("now"));
+    if (!capacity.open) {
+      throw new ApiError(429, "rate_limit_error", "rate_limited", "The sandbox is opening many accounts now. Try again later.", {
+        retryAfterSeconds: capacity.retryAfterSeconds,
+      });
+    }
     const created = await createSandboxAccount(c.get("db"), c.env, body, c.get("now"));
     return c.json({ account: serializeAccount(created.account), apiKey: created.apiKey }, 201);
   });

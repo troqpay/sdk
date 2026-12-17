@@ -10,17 +10,27 @@ import { Operation, TransactionBuilder, Account } from "@stellar/stellar-base";
 import { issuerKeypair } from "../chain/keys";
 import { NETWORK_ID, NETWORK_PASSPHRASE } from "../chain/network";
 import { accountSequence, friendbot, sendTransaction } from "../chain/rpc";
+import { signupCapacity } from "../domain/accounts";
 import { homeDomain as homeDomainOf, stellarMode } from "../env";
 import { wakeClock, type AppEnv, type Ctx } from "../http";
-import { runTick } from "../jobs";
+import { ISSUER_XLM_KEY, runTick } from "../jobs";
 import { ApiError, providerUnavailable, unauthorized } from "../lib/errors";
 import { restoreProgress, startRestore } from "../restore";
 
-function requireAdmin(c: Ctx): void {
+/** Below this the issuer has XLM for about 300 more wallets: /health says so. */
+const ISSUER_XLM_LOW_STROOPS = 1_000n * 10_000_000n;
+
+async function digest(value: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+}
+
+/** Compares digests in constant time, so the answer time says nothing about the token. */
+async function requireAdmin(c: Ctx): Promise<void> {
   const token = c.env.ADMIN_TOKEN;
-  if (!token || c.req.header("authorization") !== `Bearer ${token}`) {
-    throw unauthorized("invalid_admin_token", "This route needs the operator token.");
-  }
+  const [expected, given] = await Promise.all([digest(`Bearer ${token ?? ""}`), digest(c.req.header("authorization") ?? "")]);
+  let difference = token ? 0 : 1;
+  for (let index = 0; index < expected.length; index += 1) difference |= (expected[index] ?? 0) ^ (given[index] ?? 0);
+  if (difference !== 0) throw unauthorized("invalid_admin_token", "This route needs the operator token.");
 }
 
 export function registerInternal(app: Hono<AppEnv>): void {
@@ -32,7 +42,9 @@ export function registerInternal(app: Hono<AppEnv>): void {
    * For the uptime monitor: 503 when work waits longer than it ever should.
    * A movement still on its way to the chain after 10 minutes, a simulated
    * payment due 10 minutes ago, or a webhook due 15 minutes ago means the
-   * clock is stuck. Says which part, never what or whose.
+   * clock is stuck. Also 503 when new accounts are refused (the sign-up cap
+   * is reached) or the issuer runs low on XLM for new wallets. Says which
+   * part, never what or whose.
    */
   app.get("/health", async (c) => {
     const now = c.get("now");
@@ -43,12 +55,16 @@ export function registerInternal(app: Hono<AppEnv>): void {
                               UNION ALL SELECT MIN(due_at) FROM payouts WHERE due_at IS NOT NULL)) AS due,
          (SELECT MIN(next_attempt_at) FROM deliveries WHERE status = 'pending') AS webhooks`,
     );
+    const issuerXlm = await c.get("db").first<{ value: string }>("SELECT value FROM clock_state WHERE key = ?", ISSUER_XLM_KEY);
+    const capacity = await signupCapacity(c.get("db"), c.env, now);
     const state = (since: number | null | undefined, limitMs: number) =>
       since !== null && since !== undefined && since < now - limitMs ? "stalled" : "ok";
     const checks = {
       chain: state(row?.chain, 10 * 60_000),
       clock: state(row?.due, 10 * 60_000),
       webhooks: state(row?.webhooks, 15 * 60_000),
+      signups: capacity.open ? "ok" : "limited",
+      funding: issuerXlm && BigInt(issuerXlm.value) < ISSUER_XLM_LOW_STROOPS ? "low" : "ok",
     };
     const ok = Object.values(checks).every((value) => value === "ok");
     c.header("Cache-Control", "no-store");
@@ -81,7 +97,7 @@ export function registerInternal(app: Hono<AppEnv>): void {
    * restore instead, which also brings the wallets and their USDC back.
    */
   app.post("/internal/bootstrap", async (c) => {
-    requireAdmin(c);
+    await requireAdmin(c);
     if (stellarMode(c.env) !== "testnet") throw new ApiError(409, "conflict_error", "offline_mode", "Offline mode has no chain.");
     const issuer = await issuerKeypair(c.env);
     let sequence = await accountSequence(c.env, fetch, issuer.publicKey());
@@ -109,13 +125,13 @@ export function registerInternal(app: Hono<AppEnv>): void {
   });
 
   app.post("/internal/tick", async (c) => {
-    requireAdmin(c);
+    await requireAdmin(c);
     return c.json(await runTick(c.env, Date.now()));
   });
 
   /** Program metrics (keys issued, first call, activated, first webhook) and the latest testnet restore. */
   app.get("/internal/metrics", async (c) => {
-    requireAdmin(c);
+    await requireAdmin(c);
     const db = c.get("db");
     const row = await db.first<Record<string, number>>(
       `SELECT COUNT(*) AS accounts,

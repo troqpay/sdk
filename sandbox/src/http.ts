@@ -37,6 +37,41 @@ export type AppEnv = {
 
 export type Ctx = Context<AppEnv>;
 
+/** The largest request body the sandbox reads. The biggest valid body is a few KB. */
+export const MAX_BODY_BYTES = 64 * 1024;
+
+const bodyTooLarge = () =>
+  invalid("invalid_request", "The request has invalid fields.", [
+    { field: "body", code: "too_large", message: "Send at most 64 KB." },
+  ]);
+
+/** Reads the body once, and stops reading past MAX_BODY_BYTES. */
+async function readRawBody(c: Ctx): Promise<string> {
+  const cached = c.get("rawBody");
+  if (cached !== undefined) return cached;
+  if (Number(c.req.header("content-length") ?? 0) > MAX_BODY_BYTES) throw bodyTooLarge();
+  const stream = c.req.raw.body;
+  let raw = "";
+  if (stream) {
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BODY_BYTES) {
+        await reader.cancel();
+        throw bodyTooLarge();
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    raw += decoder.decode();
+  }
+  c.set("rawBody", raw);
+  return raw;
+}
+
 /** Approximate per-key and per-IP counters, per isolate (like the Workers rate limiter). */
 const windows = new Map<string, { start: number; count: number }>();
 
@@ -98,8 +133,7 @@ export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
 export function idempotent(required: boolean): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const key = c.req.header("idempotency-key")?.trim();
-    const raw = await c.req.text();
-    c.set("rawBody", raw);
+    const raw = await readRawBody(c);
     if (!key) {
       if (required) {
         throw invalid("idempotency_key_required", "Send an Idempotency-Key header to create a payout.", [
@@ -160,11 +194,7 @@ export function idempotent(required: boolean): MiddlewareHandler<AppEnv> {
 
 /** Parses and validates a JSON body; zod problems become `details`. */
 export async function readBody<T extends z.ZodType>(c: Ctx, schema: T, options: { optional?: boolean } = {}): Promise<z.infer<T>> {
-  let raw = c.get("rawBody");
-  if (raw === undefined) {
-    raw = await c.req.text();
-    c.set("rawBody", raw);
-  }
+  const raw = await readRawBody(c);
   let value: unknown = undefined;
   if (raw.trim() === "") {
     if (!options.optional) throw invalid("invalid_request", "Send a JSON body.");

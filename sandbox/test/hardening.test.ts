@@ -2,7 +2,9 @@
  * One account cannot stop the sandbox for everybody: amounts have a ceiling,
  * a movement Stellar cannot take fails alone, a failing step leaves the rest
  * of the clock cycle running, /health reports a stuck clock, and webhooks
- * reach only public addresses, with the same limits as production.
+ * reach only public addresses, with the same limits as production. Sign-ups
+ * have a cap across servers, bodies a size limit, and the issuer keeps XLM
+ * for its own fees (security assessment of 18/12/2026).
  */
 import { Keypair } from "@stellar/stellar-base";
 import { env, SELF } from "cloudflare:test";
@@ -162,12 +164,117 @@ describe("/health", () => {
   }
 
   it("answers 200 while work moves and 503 when a movement waits more than 10 minutes", async () => {
-    expect(await health()).toEqual({ status: 200, body: { status: "ok", checks: { chain: "ok", clock: "ok", webhooks: "ok" } } });
+    const ok = { chain: "ok", clock: "ok", webhooks: "ok", signups: "ok", funding: "ok" };
+    expect(await health()).toEqual({ status: 200, body: { status: "ok", checks: ok } });
     await env.DB.prepare(
       `INSERT INTO chain_ops (id, kind, wallet_address, amount, role, status, created_at)
        VALUES ('op_old', 'mint', 'GX', '1.00', 'deposit_settle', 'pending', ?)`,
     ).bind(Date.now() - 11 * 60_000).run();
-    expect(await health()).toEqual({ status: 503, body: { status: "degraded", checks: { chain: "stalled", clock: "ok", webhooks: "ok" } } });
+    expect(await health()).toEqual({ status: 503, body: { status: "degraded", checks: { ...ok, chain: "stalled" } } });
+  });
+
+  it("answers 503 while sign-ups are capped or the issuer runs low on XLM", async () => {
+    await openedAccounts(100, Date.now() - 10 * 60_000);
+    expect((await health()).body.checks.signups).toBe("limited");
+    await env.DB.prepare("DELETE FROM accounts").run();
+    await env.DB.prepare("INSERT INTO clock_state (key, value) VALUES ('issuer_xlm', ?)").bind(String(999n * 10_000_000n)).run();
+    expect(await health()).toMatchObject({ status: 503, body: { checks: { signups: "ok", funding: "low" } } });
+  });
+});
+
+/** Accounts opened at `at`, straight in the database, as if by other servers. */
+async function openedAccounts(count: number, at: number): Promise<void> {
+  await env.DB.batch(
+    Array.from({ length: count }, (_, index) =>
+      env.DB.prepare(
+        `INSERT INTO accounts (id, email, type, name, country, status, wallet_address, created_at)
+         VALUES (?, ?, 'business', 'Load test', 'BR', 'active', ?, ?)`,
+      ).bind(`acc_load_${index}`, `load${index}@example.com`, `GLOAD${index}`, at + index),
+    ),
+  );
+}
+
+describe("sign-ups", () => {
+  const signUp = (ip: string) =>
+    op("createSandboxAccount", "/sandbox/accounts", {
+      body: { email: `${crypto.randomUUID()}@example.com`, type: "business" },
+      headers: { "cf-connecting-ip": ip },
+    });
+
+  it("refuses a new account past 100 in an hour, from any address, until the oldest leaves the hour", async () => {
+    const start = Date.now() - 10 * 60_000;
+    await openedAccounts(99, start);
+    expect((await signUp("203.0.113.1")).status).toBe(201);
+    const refused = await signUp("203.0.113.2");
+    expect(refused.status).toBe(429);
+    expect((refused.json.error as { code: string }).code).toBe("rate_limited");
+    const retryAfter = Number(refused.headers.get("retry-after"));
+    expect(retryAfter).toBeGreaterThan(49 * 60);
+    expect(retryAfter).toBeLessThanOrEqual(50 * 60);
+  });
+
+  it("refuses a new account past 300 in a day", async () => {
+    await openedAccounts(300, Date.now() - 5 * 3_600_000);
+    const refused = await signUp("203.0.113.3");
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(18 * 3_600);
+  });
+});
+
+describe("requests", () => {
+  it("reads at most 64 KB of a body, with or without Content-Length", async () => {
+    const { key } = await newAccount();
+    const big = JSON.stringify({ name: "Ana", type: "pix", relationship: "person", pixKey: "a".repeat(70_000) });
+    const sized = await op("createRecipient", "/recipients", { key, raw: big, headers: { "content-type": "application/json" } });
+    expect(sized.status).toBe(400);
+    expect((sized.json.error as { details: unknown[] }).details).toEqual([{ field: "body", code: "too_large", message: "Send at most 64 KB." }]);
+    const chunks = new TextEncoder().encode(big);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let offset = 0; offset < chunks.length; offset += 8_192) controller.enqueue(chunks.slice(offset, offset + 8_192));
+        controller.close();
+      },
+    });
+    const streamed = await SELF.fetch("https://sandbox.troqpay.com/v1/recipients", {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: stream,
+    });
+    expect(streamed.status).toBe(400);
+    expect(await streamed.json()).toMatchObject({ error: { details: [{ field: "body", code: "too_large" }] } });
+  });
+
+  it("marks every answer as not cacheable and not sniffable", async () => {
+    const response = await SELF.fetch("https://sandbox.troqpay.com/v1/account");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("opens operator routes with the operator token only", async () => {
+    const metrics = (authorization?: string) =>
+      SELF.fetch("https://sandbox.troqpay.com/internal/metrics", { headers: authorization ? { authorization } : {} });
+    expect((await metrics()).status).toBe(401);
+    expect((await metrics("Bearer test-admin-tokem")).status).toBe(401);
+    expect((await metrics("Bearer test-admin-token-and-more")).status).toBe(401);
+    expect((await metrics("Bearer test-admin-token")).status).toBe(200);
+  });
+});
+
+describe("the issuer's XLM", () => {
+  it("records what is left and stops creating wallets at the floor", async () => {
+    const chain = new FakeTestnet(issuer.publicKey(), asset);
+    chain.fund(issuer.publicKey());
+    const pool = { ...testnet(), POOL_TARGET: "2" };
+    await runTick(pool, now, { fetch: chain.fetch });
+    expect(await value("SELECT COUNT(*) AS value FROM wallets")).toBe(2);
+    expect(BigInt((await value<string>("SELECT value FROM clock_state WHERE key = 'issuer_xlm'")) ?? "0")).toBe(100_000_000_000n);
+
+    await env.DB.prepare("DELETE FROM wallets").run();
+    await env.DB.prepare("DELETE FROM chain_ops").run();
+    chain.accounts.get(issuer.publicKey())!.xlm = 99n * 10_000_000n;
+    await runTick(pool, now + 5_000, { fetch: chain.fetch });
+    expect(await value("SELECT COUNT(*) AS value FROM wallets")).toBe(0);
+    expect(await value("SELECT value FROM clock_state WHERE key = 'issuer_xlm'")).toBe(String(99n * 10_000_000n));
   });
 });
 

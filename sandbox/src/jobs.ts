@@ -19,6 +19,7 @@ import {
 import { issuerKeypair, newWalletKeypair, testUsdc } from "./chain/keys";
 import {
   accountSequence,
+  accountXlm,
   getLatestLedger,
   getTransaction,
   getTransferEvents,
@@ -364,6 +365,11 @@ async function applySettlements(cycle: Cycle): Promise<void> {
   }
 }
 
+/** clock_state key: the issuer's XLM in stroops, read before each new batch of wallets. */
+export const ISSUER_XLM_KEY = "issuer_xlm";
+/** The issuer keeps this much XLM for its own fees: no new wallet below it. */
+const ISSUER_XLM_FLOOR_STROOPS = 100n * 10_000_000n;
+
 /** Testnet: keeps a stock of ready wallets so a new account gets one at once. */
 async function fillWalletPool(cycle: Cycle): Promise<void> {
   const env = cycle.env;
@@ -373,6 +379,16 @@ async function fillWalletPool(cycle: Cycle): Promise<void> {
   );
   const missing = numberVar(env.POOL_TARGET, 50) - (stock?.free ?? 0) - (stock?.creating ?? 0);
   if (missing <= 0 || (stock?.creating ?? 0) > 0) return;
+  // Each wallet costs the issuer XLM. Record what is left (for /health) and
+  // stop at the floor, where creating a wallet would only fail on chain.
+  const xlm = await accountXlm(env, cycle.fetch, (await issuerKeypair(env)).publicKey());
+  if (xlm === null) return;
+  await cycle.db.run(
+    "INSERT INTO clock_state (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    ISSUER_XLM_KEY,
+    xlm.toString(),
+  );
+  if (xlm < ISSUER_XLM_FLOOR_STROOPS) return;
   for (let index = 0; index < Math.min(missing, numberVar(env.WALLET_BATCH_SIZE, 4)); index += 1) {
     const wallet = newWalletKeypair();
     cycle.writes.add(
@@ -530,7 +546,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
       cycle.writes.discard();
       cycle.soon = true;
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
-      console.error(`[clock] ${name} failed`, error);
+      console.error("[clock] step failed", name, error);
     }
   };
   await step("deposits", () => advanceDeposits(cycle));

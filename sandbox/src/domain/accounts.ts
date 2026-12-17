@@ -1,10 +1,40 @@
 /** Sandbox accounts: approved at once, with a custodial testnet wallet and a key with every scope. */
 import { newWalletKeypair } from "../chain/keys";
-import { stellarMode, type Env } from "../env";
+import { numberVar, stellarMode, type Env } from "../env";
 import { ALL_SCOPES } from "../http";
 import type { Db } from "../lib/db";
 import { encryptSecret, newId, randomBase62, sha256Hex } from "../lib/util";
 import type { AccountRow } from "./model";
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/**
+ * Sign-ups across every server: each new account takes a funded testnet
+ * wallet, so a script cannot open thousands and drain the issuer. When a cap
+ * is reached, `retryAfterSeconds` is when the oldest account leaves the window.
+ */
+export async function signupCapacity(
+  db: Db,
+  env: Env,
+  now: number,
+): Promise<{ open: true } | { open: false; retryAfterSeconds: number }> {
+  const perHour = numberVar(env.SIGNUPS_PER_HOUR, 100);
+  const perDay = numberVar(env.SIGNUPS_PER_DAY, 300);
+  const row = await db.first<{ hour: number; day: number; hourStart: number | null; dayStart: number | null }>(
+    `SELECT SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS hour, COUNT(*) AS day,
+            MIN(CASE WHEN created_at > ? THEN created_at END) AS hourStart, MIN(created_at) AS dayStart
+     FROM accounts WHERE created_at > ?`,
+    now - HOUR_MS,
+    now - HOUR_MS,
+    now - DAY_MS,
+  );
+  const wait = (start: number | null | undefined, windowMs: number) =>
+    Math.max(1, Math.ceil(((start ?? now) + windowMs - now) / 1000));
+  if ((row?.day ?? 0) >= perDay) return { open: false, retryAfterSeconds: wait(row?.dayStart, DAY_MS) };
+  if ((row?.hour ?? 0) >= perHour) return { open: false, retryAfterSeconds: wait(row?.hourStart, HOUR_MS) };
+  return { open: true };
+}
 
 /**
  * Testnet: takes a ready wallet from the pool, or creates one (the account

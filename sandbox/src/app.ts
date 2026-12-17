@@ -26,6 +26,9 @@ export function createApp(): Hono<AppEnv> {
     c.header("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key");
     c.header("Access-Control-Expose-Headers", "Request-Id, Idempotent-Replayed, Retry-After");
     c.header("Access-Control-Max-Age", "86400");
+    // Answers carry keys and webhook secrets: never cached, never sniffed.
+    c.header("Cache-Control", "no-store");
+    c.header("X-Content-Type-Options", "nosniff");
     await next();
   });
 

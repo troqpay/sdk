@@ -82,6 +82,13 @@ export async function friendbot(env: Env, fetchFn: FetchFn, address: string): Pr
   return response.status;
 }
 
+/** The account's XLM balance in stroops, or null when the account does not exist. */
+export async function accountXlm(env: Env, fetchFn: FetchFn, address: string): Promise<bigint | null> {
+  const key = accountKey(address);
+  const data = (await getLedgerEntries(env, fetchFn, [key])).get(key.toXDR("base64"));
+  return data ? BigInt(data.account().balance().toString()) : null;
+}
+
 export async function accountSequence(env: Env, fetchFn: FetchFn, address: string): Promise<string | null> {
   const key = accountKey(address);
   const entries = await getLedgerEntries(env, fetchFn, [key]);
