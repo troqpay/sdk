@@ -19,7 +19,7 @@ export interface Env {
   POOL_TARGET?: string;
   /**
    * Cloudflare rate limiters, counted per Cloudflare location: per API key and,
-   * for new accounts, per IP address. Without them, each instance counts alone.
+   * for new accounts, per IP address. Each instance also counts on its own.
    */
   API_KEY_LIMITER?: RateLimit;
   SIGNUP_IP_LIMITER?: RateLimit;

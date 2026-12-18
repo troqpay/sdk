@@ -349,15 +349,19 @@ describe("rate limits", () => {
     expect((await signUp("192.0.2.62")).status).toBe(201);
   });
 
-  it("answers 429 with the limiter's period when it refuses, and counts alone without a limiter", async () => {
+  it("answers 429 with the limiter's period when it refuses, and counts in the instance even when it allows", async () => {
     const refusing = { limit: async () => ({ success: false }) } as unknown as RateLimit;
-    await expect(rateLimit(refusing, "key:x", { limit: 100, periodSeconds: 10 }, now)).rejects.toMatchObject({
+    await expect(rateLimit(refusing, `key:${crypto.randomUUID()}`, { limit: 100, periodSeconds: 10 }, now)).rejects.toMatchObject({
       status: 429,
       extra: { retryAfterSeconds: 10 },
     });
-    const key = `ip:${crypto.randomUUID()}`;
-    await rateLimit(undefined, key, { limit: 1, periodSeconds: 60 }, now);
-    await expect(rateLimit(undefined, key, { limit: 1, periodSeconds: 60 }, now)).rejects.toMatchObject({ status: 429 });
+    // A binding that never refuses (as seen live on 18/12) still meets the per-instance count.
+    const allowing = { limit: async () => ({ success: true }) } as unknown as RateLimit;
+    for (const limiter of [allowing, undefined]) {
+      const key = `ip:${crypto.randomUUID()}`;
+      await rateLimit(limiter, key, { limit: 1, periodSeconds: 60 }, now);
+      await expect(rateLimit(limiter, key, { limit: 1, periodSeconds: 60 }, now)).rejects.toMatchObject({ status: 429 });
+    }
   });
 
   it("allows 300 resends per account in each hour, the same count on every server", async () => {

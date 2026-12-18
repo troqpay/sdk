@@ -72,7 +72,7 @@ async function readRawBody(c: Ctx): Promise<string> {
   return raw;
 }
 
-/** Per-instance counters: the fallback when a Cloudflare rate limiter is not bound (local runs). */
+/** Per-instance counters: the floor of every request limit. */
 const windows = new Map<string, { start: number; count: number }>();
 
 export function checkRate(key: string, limit: number, windowMs: number, now: number): void {
@@ -100,15 +100,15 @@ export const API_KEY_RATE: RateRule = { limit: 100, periodSeconds: 10 };
 export const SIGNUP_IP_RATE: RateRule = { limit: 60, periodSeconds: 60 };
 
 /**
- * Counts one request for `key`. With the Cloudflare binding, the count is
- * shared by every instance in a Cloudflare location; without it (local runs),
- * each instance counts on its own.
+ * Counts one request for `key`, first in this instance and then in the
+ * Cloudflare binding, which shares the count across a Cloudflare location.
+ * The binding is best effort: in a live test on 18/12/2026 it let 600
+ * requests in 20 seconds through on one key, so the per-instance count stays
+ * as the floor.
  */
 export async function rateLimit(limiter: RateLimit | undefined, key: string, rule: RateRule, now: number): Promise<void> {
-  if (!limiter) {
-    checkRate(key, rule.limit, rule.periodSeconds * 1000, now);
-    return;
-  }
+  checkRate(key, rule.limit, rule.periodSeconds * 1000, now);
+  if (!limiter) return;
   const { success } = await limiter.limit({ key });
   if (!success) throw rateLimited(rule.periodSeconds);
 }
