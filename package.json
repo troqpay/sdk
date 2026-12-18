@@ -58,11 +58,11 @@
   "author": "troqpay",
   "license": "MIT",
   "devDependencies": {
-    "@redocly/cli": "^2.88.0",
-    "@types/node": "^22.20.7",
+    "@redocly/cli": "^2.95.1",
+    "@types/node": "^22.20.8",
     "openapi-typescript": "^7.13.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.6"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20"
