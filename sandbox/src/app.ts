@@ -1,7 +1,7 @@
 /** The sandbox API: the contract in openapi/openapi.yaml, on Stellar testnet. */
 import { Hono } from "hono";
 
-import { errorResponse, type AppEnv } from "./http";
+import { errorResponse, recordRowsWritten, type AppEnv } from "./http";
 import { ApiError } from "./lib/errors";
 import { Db } from "./lib/db";
 import { randomBytes, toHex } from "./lib/util";
@@ -18,7 +18,8 @@ export function createApp(): Hono<AppEnv> {
     const requestId = `req_${toHex(randomBytes(8))}`;
     c.set("requestId", requestId);
     c.set("now", Date.now());
-    c.set("db", new Db(c.env.DB));
+    const db = new Db(c.env.DB);
+    c.set("db", db);
     c.header("Request-Id", requestId);
     // Open CORS: browser IDEs (StackBlitz) call the sandbox directly. Test keys only.
     c.header("Access-Control-Allow-Origin", "*");
@@ -29,7 +30,12 @@ export function createApp(): Hono<AppEnv> {
     // Answers carry keys and webhook secrets: never cached, never sniffed.
     c.header("Cache-Control", "no-store");
     c.header("X-Content-Type-Options", "nosniff");
-    await next();
+    try {
+      await next();
+    } finally {
+      // What the request wrote counts toward the sandbox's rows for the day.
+      await recordRowsWritten(db, c.get("now"));
+    }
   });
 
   app.options("*", (c) => c.body(null, 204));

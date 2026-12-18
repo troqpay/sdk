@@ -4,9 +4,10 @@
  * of the clock cycle running, /health reports a stuck clock, and webhooks
  * reach only public addresses, with the same limits as production. Sign-ups
  * have a cap across servers, bodies a size limit, and the issuer keeps XLM
- * for its own fees (security assessment of 18/12/2026). Request limits are
- * shared through Cloudflare's rate limiters, and resends through D1.
- * Accounts with no API call for 90 days are deleted.
+ * for its own fees (security assessment of 18/12/2026). Writes, sign-ups
+ * and resends are counted exactly in D1, and the whole sandbox stops writing
+ * for the day before it spends the free D1 quota. Accounts with no API call
+ * for 90 days are deleted.
  */
 import { Keypair } from "@stellar/stellar-base";
 import { env, SELF } from "cloudflare:test";
@@ -14,17 +15,28 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { isSendableAmount } from "../src/chain/batch";
 import { testUsdc } from "../src/chain/keys";
-import { createSandboxAccount } from "../src/domain/accounts";
+import { createSandboxAccount, signupCapacity } from "../src/domain/accounts";
+import { PAYOUT_RECHECK_MS, PAYOUT_SLOW_RECHECK_MS } from "../src/domain/flows";
 import { pricePayout } from "../src/domain/pricing";
-import { deliverDue, isPublicWebhookUrl } from "../src/domain/webhooks";
+import { deliverDue, isPublicWebhookUrl, RESENDS_PER_HOUR } from "../src/domain/webhooks";
 import type { Env } from "../src/env";
-import { consumeWindow, rateLimit } from "../src/http";
+import {
+  API_KEY_RATE,
+  consumeWindow,
+  rateLimit,
+  ROWS_WRITTEN_KEY,
+  rowsWrittenPerDay,
+  signupsPerAddress,
+  WRITES_PER_ACCOUNT_PER_DAY,
+  WRITES_PER_KEY_PER_MINUTE,
+} from "../src/http";
 import { runTick, STEP_RETRY_MS } from "../src/jobs";
 import { Db, Writes } from "../src/lib/db";
+import { addressHash, sha256Hex } from "../src/lib/util";
 import { restoreAmounts } from "../src/restore";
 import { deleteIdleAccounts, IDLE_ACCOUNT_MS } from "../src/retention";
 import { FakeTestnet } from "./fake-testnet";
-import { call, newAccount, op, settle, webhookSink } from "./helpers";
+import { call, fundAccount, newAccount, op, settle, webhookSink } from "./helpers";
 
 const issuer = Keypair.random();
 const asset = testUsdc(issuer.publicKey());
@@ -188,6 +200,68 @@ describe("the clock after a failure", () => {
   });
 });
 
+describe("the day's rows", () => {
+  const DAY = 86_400_000;
+
+  it("leaves webhooks for the next UTC day once the sandbox wrote its rows, and counts what each cycle writes", async () => {
+    const { key } = await newAccount();
+    const sink = webhookSink();
+    await op("createWebhookEndpoint", "/webhook-endpoints", { key, body: { url: "https://hooks.example.com/ok", events: ["deposit.created"] } });
+    await op("createDeposit", "/deposits", { key, body: { rail: "pix", amount: "10.00" } });
+    const at = Date.now();
+    const day = Math.floor(at / DAY) * DAY;
+    await env.DB.prepare("UPDATE rate_windows SET window_start = ?, count = ? WHERE key = ?")
+      .bind(day, rowsWrittenPerDay(env as unknown as Env), ROWS_WRITTEN_KEY)
+      .run();
+    const spent = await runTick(env as unknown as Env, at, { fetch: sink.fetch });
+    expect(spent.errors).toEqual([]);
+    expect(sink.received).toHaveLength(0);
+    // The due delivery does not wake the clock again at once.
+    expect(spent.next).toBeGreaterThan(at);
+    expect(spent.next).toBeLessThanOrEqual(day + DAY);
+    // A new UTC day starts the count again.
+    const next = await runTick(env as unknown as Env, day + DAY + 1_000, { fetch: sink.fetch });
+    expect(next.errors).toEqual([]);
+    expect(sink.received).toHaveLength(1);
+    const counted = await env.DB.prepare("SELECT window_start AS start, count FROM rate_windows WHERE key = ?").bind(ROWS_WRITTEN_KEY).first<{ start: number; count: number }>();
+    expect(counted!.start).toBe(day + DAY);
+    expect(counted!.count).toBeGreaterThan(1);
+  });
+});
+
+describe("payouts waiting for the network", () => {
+  async function sentPayout(key: string): Promise<string> {
+    const recipient = await op("createRecipient", "/recipients", {
+      key,
+      body: { type: "spei", name: "Luis Pérez", clabe: "012180001183597198" },
+    });
+    const created = await op("createPayout", "/payouts", {
+      key,
+      body: { recipientId: recipient.json.id, sourceAmount: "10.00", purpose: "goods" },
+      headers: { "idempotency-key": crypto.randomUUID() },
+    });
+    expect(created.json.status).toBe("processing");
+    return created.json.id as string;
+  }
+
+  it("checks a payout every 3 seconds in its first minute, then every 30", async () => {
+    const { key } = await newAccount();
+    await fundAccount(key);
+    // The money has not left the wallet when the payout is due: the cycle
+    // looks at payouts before it moves money.
+    const fresh = await sentPayout(key);
+    const at = Date.now() + 11_000;
+    await runTick(env as unknown as Env, at);
+    expect(await value<number>("SELECT due_at AS value FROM payouts WHERE id = ?", fresh)).toBe(at + PAYOUT_RECHECK_MS);
+
+    const slow = await sentPayout(key);
+    await env.DB.prepare("UPDATE chain_ops SET created_at = created_at - 120000 WHERE id = (SELECT chain_op_id FROM payouts WHERE id = ?)").bind(slow).run();
+    const later = Date.now() + 11_000;
+    await runTick(env as unknown as Env, later);
+    expect(await value<number>("SELECT due_at AS value FROM payouts WHERE id = ?", slow)).toBe(later + PAYOUT_SLOW_RECHECK_MS);
+  });
+});
+
 describe("/health", () => {
   async function health() {
     const response = await SELF.fetch("https://sandbox.troqpay.com/health");
@@ -195,7 +269,7 @@ describe("/health", () => {
   }
 
   it("answers 200 while work moves and 503 when a movement waits more than 10 minutes", async () => {
-    const ok = { chain: "ok", clock: "ok", webhooks: "ok", incoming: "ok", signups: "ok", funding: "ok" };
+    const ok = { chain: "ok", clock: "ok", webhooks: "ok", incoming: "ok", signups: "ok", funding: "ok", writes: "ok" };
     expect(await health()).toEqual({ status: 200, body: { status: "ok", checks: ok } });
     await env.DB.prepare(
       `INSERT INTO chain_ops (id, kind, wallet_address, amount, role, status, created_at)
@@ -220,7 +294,7 @@ async function openedAccounts(count: number, at: number): Promise<void> {
       env.DB.prepare(
         `INSERT INTO accounts (id, email, type, name, country, status, wallet_address, created_at)
          VALUES (?, ?, 'business', 'Load test', 'BR', 'active', ?, ?)`,
-      ).bind(`acc_load_${index}`, `load${index}@example.com`, `GLOAD${index}`, at + index),
+      ).bind(`acc_load_${at}_${index}`, `load${at}-${index}@example.com`, `GLOAD${at}${index}`, at + index),
     ),
   );
 }
@@ -242,6 +316,22 @@ describe("sign-ups", () => {
     const retryAfter = Number(refused.headers.get("retry-after"));
     expect(retryAfter).toBeGreaterThan(49 * 60);
     expect(retryAfter).toBeLessThanOrEqual(50 * 60);
+  });
+
+  it("opens at most 20 accounts an hour and 50 a day unless the variables say otherwise", async () => {
+    const db = new Db(env.DB);
+    const defaults = { ...(env as unknown as Env), SIGNUPS_PER_HOUR: undefined, SIGNUPS_PER_DAY: undefined };
+    const later = Date.now() + 30 * 86_400_000;
+    await openedAccounts(19, later - 10 * 60_000);
+    expect(await signupCapacity(db, defaults, later)).toEqual({ open: true });
+    await openedAccounts(1, later - 9 * 60_000);
+    expect(await signupCapacity(db, defaults, later)).toMatchObject({ open: false });
+    await env.DB.prepare("DELETE FROM accounts").run();
+    await openedAccounts(50, later - 5 * 3_600_000);
+    const day = await signupCapacity(db, defaults, later);
+    expect(day).toMatchObject({ open: false });
+    expect((day as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThan(18 * 3_600);
+    expect(await signupCapacity(db, { ...defaults, SIGNUPS_PER_DAY: "500" }, later)).toEqual({ open: true });
   });
 
   it("refuses a new account past 300 in a day", async () => {
@@ -356,6 +446,7 @@ describe("webhook addresses", () => {
 
 describe("rate limits", () => {
   const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
   /** Waits out the end of a fixed window, so a test does not straddle two. */
   const awayFromEdge = async (windowMs: number) => {
     if (Date.now() % windowMs > windowMs - 2_500) await new Promise((resolve) => setTimeout(resolve, 3_000));
@@ -367,37 +458,110 @@ describe("rate limits", () => {
     expect(bound.SIGNUP_IP_LIMITER).toBeUndefined();
   });
 
-  it("refuses an account past 60 a minute from one address, on every server, keeping only a hash of it", async () => {
+  it("refuses an account past 10 an hour from one address, on every server, keeping only a keyed hash of it", async () => {
     const signUp = (ip: string) =>
       op("createSandboxAccount", "/sandbox/accounts", {
         body: { email: `${crypto.randomUUID()}@example.com`, type: "business" },
         headers: { "cf-connecting-ip": ip },
       });
-    await awayFromEdge(60_000);
+    await awayFromEdge(HOUR);
     expect((await signUp("192.0.2.61")).status).toBe(201);
     const row = await env.DB.prepare("SELECT key, window_start AS start FROM rate_windows WHERE key LIKE 'signups:%'").first<{ key: string; start: number }>();
     expect(row!.key).not.toContain("192.0.2.61");
-    // 59 more from the same address on other servers.
-    await env.DB.prepare("UPDATE rate_windows SET count = 60 WHERE key = ?").bind(row!.key).run();
+    // Hashing every IPv4 address does not find it: the hash has a key.
+    expect(row!.key).not.toBe(`signups:${(await sha256Hex("192.0.2.61")).slice(0, 32)}`);
+    expect(row!.key).toBe(`signups:${(await addressHash(undefined, true, "192.0.2.61")).slice(0, 32)}`);
+    // 9 more from the same address on other servers.
+    await env.DB.prepare("UPDATE rate_windows SET count = 10 WHERE key = ?").bind(row!.key).run();
     const refused = await signUp("192.0.2.61");
     expect(refused.status).toBe(429);
-    expect((refused.json.error as { code: string }).code).toBe("rate_limited");
+    expect(refused.json.error).toMatchObject({ code: "rate_limited", message: expect.stringContaining("10 sandbox accounts") });
     const retryAfter = Number(refused.headers.get("retry-after"));
     expect(retryAfter).toBeGreaterThan(0);
-    expect(retryAfter).toBeLessThanOrEqual(60);
+    expect(retryAfter).toBeLessThanOrEqual(3_600);
     expect((await signUp("192.0.2.62")).status).toBe(201);
   });
 
-  it("refuses a write past 100 in 10 seconds on one key, on every server, and still answers reads", async () => {
+  it("keys the address hash with WALLET_KEY, and lets a workshop raise the limit per address", async () => {
+    const walletKey = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
+    const keyed = await addressHash(walletKey, false, "192.0.2.61");
+    expect(keyed).toMatch(/^[0-9a-f]{64}$/u);
+    expect(keyed).not.toBe(await addressHash(undefined, true, "192.0.2.61"));
+    expect(keyed).not.toBe(await addressHash(walletKey, false, "192.0.2.62"));
+    await expect(addressHash(undefined, false, "192.0.2.61")).rejects.toThrow("WALLET_KEY is not set");
+    expect(signupsPerAddress({} as Env)).toBe(10);
+    expect(signupsPerAddress({ SIGNUPS_PER_IP_PER_HOUR: "60" } as Env)).toBe(60);
+    expect(rowsWrittenPerDay({} as Env)).toBe(60_000);
+    expect(API_KEY_RATE).toEqual({ limit: 60, periodSeconds: 60 });
+  });
+
+  it("refuses a write past 20 in a minute on one key, on every server, and still answers reads", async () => {
     const { id, key } = await newAccount();
     const keyId = await value<string>("SELECT id AS value FROM api_keys WHERE account_id = ?", id);
-    await awayFromEdge(10_000);
-    const start = Math.floor(Date.now() / 10_000) * 10_000;
-    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 100)").bind(`writes:${keyId}`, start).run();
+    await awayFromEdge(60_000);
+    const start = Math.floor(Date.now() / 60_000) * 60_000;
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, ?)").bind(`writes:${keyId}`, start, WRITES_PER_KEY_PER_MINUTE).run();
     const refused = await call("POST", "/events/evt_missing/resend", { key });
     expect(refused.status).toBe(429);
-    expect(Number(refused.headers.get("retry-after"))).toBeLessThanOrEqual(10);
+    expect((refused.body as { error: { message: string } }).error.message).toContain("20 times a minute");
+    expect(Number(refused.headers.get("retry-after"))).toBeLessThanOrEqual(60);
     expect((await op("getAccount", "/account", { key })).status).toBe(200);
+  });
+
+  it("refuses a write past 200 a day on one account until 00:00 UTC, and still answers reads", async () => {
+    const { id, key } = await newAccount();
+    await awayFromEdge(DAY);
+    const day = Math.floor(Date.now() / DAY) * DAY;
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, ?)").bind(`writes-day:${id}`, day, WRITES_PER_ACCOUNT_PER_DAY).run();
+    const refused = await call("POST", "/events/evt_missing/resend", { key });
+    expect(refused.status).toBe(429);
+    expect((refused.body as { error: { message: string } }).error.message).toContain("200 writes for today");
+    const retryAfter = Number(refused.headers.get("retry-after"));
+    expect(Math.abs(retryAfter - (day + DAY - Date.now()) / 1000)).toBeLessThan(5);
+    expect((await op("getAccount", "/account", { key })).status).toBe(200);
+    // Another account writes as usual.
+    const other = await newAccount();
+    expect((await call("POST", "/events/evt_missing/resend", { key: other.key })).status).toBe(404);
+  });
+
+  it("closes writes and new accounts once the sandbox wrote its rows for the day, and still answers reads", async () => {
+    const { key } = await newAccount();
+    await awayFromEdge(DAY);
+    const day = Math.floor(Date.now() / DAY) * DAY;
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET window_start = excluded.window_start, count = excluded.count")
+      .bind(ROWS_WRITTEN_KEY, day, rowsWrittenPerDay(env as unknown as Env))
+      .run();
+    const refused = await call("POST", "/events/evt_missing/resend", { key });
+    expect(refused.status).toBe(429);
+    expect((refused.body as { error: { message: string } }).error.message).toContain("The sandbox reached its writes for today");
+    const signup = await op("createSandboxAccount", "/sandbox/accounts", {
+      body: { email: `${crypto.randomUUID()}@example.com`, type: "business" },
+      headers: { "cf-connecting-ip": "192.0.2.70" },
+    });
+    expect(signup.status).toBe(429);
+    expect((await op("getAccount", "/account", { key })).status).toBe(200);
+    // The uptime monitor hears of it.
+    const health = await SELF.fetch("https://sandbox.troqpay.com/health");
+    expect(health.status).toBe(503);
+    expect(((await health.json()) as { checks: Record<string, string> }).checks.writes).toBe("closed");
+  });
+
+  it("counts the rows each request writes toward the sandbox's day", async () => {
+    const rows = () => value<number>("SELECT count AS value FROM rate_windows WHERE key = ?", ROWS_WRITTEN_KEY);
+    const { key } = await newAccount();
+    const afterSignup = (await rows()) ?? 0;
+    expect(afterSignup).toBeGreaterThan(0);
+    await op("getAccount", "/account", { key });
+    const afterFirstRead = (await rows())!;
+    // A read writes nothing after the account's first call of the day.
+    await op("getAccount", "/account", { key });
+    expect(await rows()).toBe(afterFirstRead);
+    const created = await op("createRecipient", "/recipients", {
+      key,
+      body: { type: "spei", name: "Luis Pérez", clabe: "012180001183597198" },
+    });
+    expect(created.status).toBe(201);
+    expect((await rows())!).toBeGreaterThan(afterFirstRead + 2);
   });
 
   it("answers 429 with the limiter's period when it refuses, and counts in the instance even when it allows", async () => {
@@ -415,21 +579,22 @@ describe("rate limits", () => {
     }
   });
 
-  it("allows 300 resends per account in each hour, the same count on every server", async () => {
+  it("allows 30 resends per account in each hour, the same count on every server", async () => {
+    expect(RESENDS_PER_HOUR).toBe(30);
     const db = new Db(env.DB);
     const hour = Math.floor(now / HOUR) * HOUR;
     const at = hour + 30 * 60_000;
-    for (let index = 0; index < 300; index += 1) await consumeWindow(db, "resend:acct_a", 300, HOUR, at);
-    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(300);
-    await expect(consumeWindow(db, "resend:acct_a", 300, HOUR, at)).rejects.toMatchObject({
+    for (let index = 0; index < RESENDS_PER_HOUR; index += 1) await consumeWindow(db, "resend:acct_a", RESENDS_PER_HOUR, HOUR, at);
+    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(RESENDS_PER_HOUR);
+    await expect(consumeWindow(db, "resend:acct_a", RESENDS_PER_HOUR, HOUR, at)).rejects.toMatchObject({
       status: 429,
       extra: { retryAfterSeconds: 1800 },
     });
     // A refused call does not write.
-    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(300);
+    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(RESENDS_PER_HOUR);
     // Another account has its own count; the next hour starts again at one.
-    await consumeWindow(db, "resend:acct_b", 300, HOUR, at);
-    await consumeWindow(db, "resend:acct_a", 300, HOUR, hour + HOUR);
+    await consumeWindow(db, "resend:acct_b", RESENDS_PER_HOUR, HOUR, at);
+    await consumeWindow(db, "resend:acct_a", RESENDS_PER_HOUR, HOUR, hour + HOUR);
     expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(1);
   });
 
@@ -437,7 +602,7 @@ describe("rate limits", () => {
     const { id, key } = await newAccount();
     await awayFromEdge(HOUR);
     const hour = Math.floor(Date.now() / HOUR) * HOUR;
-    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 300)").bind(`resend:${id}`, hour).run();
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, ?)").bind(`resend:${id}`, hour, RESENDS_PER_HOUR).run();
     const refused = await call("POST", "/events/evt_missing/resend", { key });
     expect(refused.status).toBe(429);
     expect((refused.body as { error: { code: string } }).error.code).toBe("rate_limited");
@@ -451,7 +616,8 @@ describe("rate limits", () => {
     await runTick(env as unknown as Env, hour + 30 * 60_000);
     expect(await value<number>("SELECT COUNT(*) AS value FROM rate_windows")).toBe(2);
     await runTick(env as unknown as Env, hour + 5_000);
-    expect(await value<string>("SELECT group_concat(key) AS value FROM rate_windows")).toBe("resend:recent");
+    // The cycle's own row count is today's window; it stays.
+    expect(await value<string>("SELECT group_concat(key) AS value FROM rate_windows WHERE key LIKE 'resend:%'")).toBe("resend:recent");
   });
 });
 

@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { z } from "zod";
 
 import type { AccountRow } from "./domain/model";
-import type { Env } from "./env";
+import { numberVar, type Env } from "./env";
 import { ApiError, conflict, forbidden, invalid, rateLimited, unauthorized } from "./lib/errors";
 import { Db } from "./lib/db";
 import { sha256Hex } from "./lib/util";
@@ -95,17 +95,42 @@ export interface RateRule {
   periodSeconds: 10 | 60;
 }
 
-/** Per API key: 100 requests in 10 seconds (`API_KEY_LIMITER`). */
-export const API_KEY_RATE: RateRule = { limit: 100, periodSeconds: 10 };
+const MINUTE_MS = 60_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+/** Per API key, best effort: 60 requests a minute (`API_KEY_LIMITER`). */
+export const API_KEY_RATE: RateRule = { limit: 60, periodSeconds: 60 };
 /**
- * Exact limits, counted in D1 (`consumeWindow`): new accounts per IP address
- * and requests that write, per API key. They cost one D1 write per allowed
- * call, so they cover only what costs the sandbox.
+ * Exact limits, counted in D1 (`consumeWindows`). The sandbox is free and
+ * for building and testing: the limits sit well above what an integration
+ * uses (an account's busiest day so far wrote 46 times) and well below what
+ * would spend the free D1 quota. Each allowed call costs one D1 write per
+ * window, so they cover only what costs the sandbox.
  */
-export const SIGNUPS_PER_IP_PER_MINUTE = 60;
-export const WRITES_PER_KEY_PER_10_SECONDS = 100;
+export const WRITES_PER_KEY_PER_MINUTE = 20;
+export const WRITES_PER_ACCOUNT_PER_DAY = 200;
+/** New accounts per IP address and hour. A workshop on one network raises SIGNUPS_PER_IP_PER_HOUR for the day. */
+export const SIGNUPS_PER_IP_PER_HOUR = 10;
+/**
+ * Rows the whole sandbox may write in a UTC day, of the 100,000 the D1 free
+ * plan allows. Past it, requests that write are refused and the clock leaves
+ * webhooks and new wallets for 00:00 UTC; payments already moving still
+ * finish. ROWS_WRITTEN_PER_DAY changes it.
+ */
+export const ROWS_WRITTEN_PER_DAY = 60_000;
+/** Today's rows written, in rate_windows: each request and clock cycle adds what it wrote. */
+export const ROWS_WRITTEN_KEY = "rows-day:sandbox";
 /** Windows older than this are pruned by the clock. */
 export const RATE_WINDOW_RETENTION_MS = 24 * 3_600_000;
+
+export function signupsPerAddress(env: Env): number {
+  return numberVar(env.SIGNUPS_PER_IP_PER_HOUR, SIGNUPS_PER_IP_PER_HOUR);
+}
+
+export function rowsWrittenPerDay(env: Env): number {
+  return numberVar(env.ROWS_WRITTEN_PER_DAY, ROWS_WRITTEN_PER_DAY);
+}
 
 /**
  * Counts one request for `key`, first in this instance and then in the
@@ -122,31 +147,129 @@ export async function rateLimit(limiter: RateLimit | undefined, key: string, rul
   if (!success) throw rateLimited(rule.periodSeconds);
 }
 
+/** A fixed window kept in D1. A `gate` is only read: something else adds to its count. */
+export interface Window {
+  key: string;
+  limit: number;
+  windowMs: number;
+  message?: string;
+  gate?: boolean;
+}
+
+const UPSERT_WINDOW = `INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 1)
+  ON CONFLICT(key) DO UPDATE SET
+    count = CASE WHEN rate_windows.window_start = excluded.window_start THEN rate_windows.count + 1 ELSE 1 END,
+    window_start = excluded.window_start
+  RETURNING count`;
+
+/** Closes every request that writes once the sandbox wrote its rows for the day. */
+export function rowsGate(env: Env): Window {
+  return {
+    key: ROWS_WRITTEN_KEY,
+    limit: rowsWrittenPerDay(env),
+    windowMs: DAY_MS,
+    message: "The sandbox reached its writes for today. It opens again at 00:00 UTC; reads still work.",
+    gate: true,
+  };
+}
+
+/** The windows of a request that writes, the one that waits longest first. */
+export function writeWindows(env: Env, accountId: string, keyId: string): Window[] {
+  return [
+    rowsGate(env),
+    {
+      key: `writes-day:${accountId}`,
+      limit: WRITES_PER_ACCOUNT_PER_DAY,
+      windowMs: DAY_MS,
+      message: `This account reached its ${WRITES_PER_ACCOUNT_PER_DAY} writes for today. They open again at 00:00 UTC; reads still work.`,
+    },
+    {
+      key: `writes:${keyId}`,
+      limit: WRITES_PER_KEY_PER_MINUTE,
+      windowMs: MINUTE_MS,
+      message: `An API key can write ${WRITES_PER_KEY_PER_MINUTE} times a minute. Try again when the minute ends.`,
+    },
+  ];
+}
+
+/** The windows of a new account: the day's rows, then the address. */
+export function signupWindows(env: Env, addressHash: string): Window[] {
+  const limit = signupsPerAddress(env);
+  return [
+    rowsGate(env),
+    {
+      key: `signups:${addressHash.slice(0, 32)}`,
+      limit,
+      windowMs: HOUR_MS,
+      message: `This address opened ${limit} sandbox accounts in the last hour. Try again later.`,
+    },
+  ];
+}
+
 /**
- * A fixed window kept in D1, exact across every instance: for actions that
- * are rare and costly, such as resending events. The window starts on the
- * hour (or on the multiple of `windowMs`). A refused call reads and does not
- * write.
+ * Fixed windows kept in D1, exact across every instance. A window starts on
+ * a multiple of `windowMs` (a day starts at 00:00 UTC). A call refused by
+ * any window reads and does not write.
  */
+export async function consumeWindows(db: Db, windows: readonly Window[], now: number): Promise<void> {
+  const starts = windows.map((window) => Math.floor(now / window.windowMs) * window.windowMs);
+  const refuse = (index: number) => {
+    const window = windows[index]!;
+    return rateLimited(Math.max(1, Math.ceil((starts[index]! + window.windowMs - now) / 1000)), window.message);
+  };
+  const current = await db.all<{ key: string; window_start: number; count: number }>(
+    `SELECT key, window_start, count FROM rate_windows WHERE key IN (${windows.map(() => "?").join(", ")})`,
+    ...windows.map((window) => window.key),
+  );
+  for (const [index, window] of windows.entries()) {
+    const row = current.find((candidate) => candidate.key === window.key && candidate.window_start === starts[index]);
+    if (row && row.count >= window.limit) throw refuse(index);
+  }
+  const counted = windows.flatMap((window, index) => (window.gate ? [] : [index]));
+  const results = await db.batch(counted.map((index) => db.stmt(UPSERT_WINDOW, windows[index]!.key, starts[index])));
+  for (const [position, index] of counted.entries()) {
+    const count = (results[position]?.results[0] as { count: number } | undefined)?.count;
+    if (count !== undefined && count > windows[index]!.limit) throw refuse(index);
+  }
+}
+
+/** One window: for actions that are rare and costly, such as resending events. */
 export async function consumeWindow(db: Db, key: string, limit: number, windowMs: number, now: number): Promise<void> {
-  const start = Math.floor(now / windowMs) * windowMs;
-  const refuse = () => rateLimited(Math.max(1, Math.ceil((start + windowMs - now) / 1000)));
-  const current = await db.first<{ count: number }>(
+  await consumeWindows(db, [{ key, limit, windowMs }], now);
+}
+
+/**
+ * Adds what a request or a clock cycle wrote, and the row of this count, to
+ * today's rows. Never fails the caller: the count is a guard, and an
+ * addition lost to an error only makes it later.
+ */
+export async function recordRowsWritten(db: Db, now: number): Promise<void> {
+  const rows = db.written;
+  if (rows === 0) return;
+  try {
+    await db.run(
+      `INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = CASE WHEN rate_windows.window_start = excluded.window_start THEN rate_windows.count + excluded.count ELSE excluded.count END,
+         window_start = excluded.window_start`,
+      ROWS_WRITTEN_KEY,
+      Math.floor(now / DAY_MS) * DAY_MS,
+      rows + 1,
+    );
+  } catch (error) {
+    console.error("[limits] could not count the rows written", error);
+  }
+  db.written = 0;
+}
+
+/** True once the sandbox wrote its rows for the day (`rowsGate`). */
+export async function rowsSpent(db: Db, env: Env, now: number): Promise<boolean> {
+  const row = await db.first<{ count: number }>(
     "SELECT count FROM rate_windows WHERE key = ? AND window_start = ?",
-    key,
-    start,
+    ROWS_WRITTEN_KEY,
+    Math.floor(now / DAY_MS) * DAY_MS,
   );
-  if (current && current.count >= limit) throw refuse();
-  const counted = await db.first<{ count: number }>(
-    `INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 1)
-     ON CONFLICT(key) DO UPDATE SET
-       count = CASE WHEN rate_windows.window_start = excluded.window_start THEN rate_windows.count + 1 ELSE 1 END,
-       window_start = excluded.window_start
-     RETURNING count`,
-    key,
-    start,
-  );
-  if (counted && counted.count > limit) throw refuse();
+  return (row?.count ?? 0) >= rowsWrittenPerDay(env);
 }
 
 const KEY_PATTERN = /^tpk_test_[A-Za-z0-9]{40}$/u;
@@ -172,7 +295,7 @@ export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
     const scopes = JSON.parse(row.scopes) as string[];
     await rateLimit(c.env.API_KEY_LIMITER, `key:${row.key_id}`, API_KEY_RATE, c.get("now"));
     if (c.req.method !== "GET" && c.req.method !== "HEAD") {
-      await consumeWindow(db, `writes:${row.key_id}`, WRITES_PER_KEY_PER_10_SECONDS, 10_000, c.get("now"));
+      await consumeWindows(db, writeWindows(c.env, row.id, row.key_id), c.get("now"));
     }
     if (!scopes.includes(scope)) {
       throw forbidden("missing_scope", `This API key does not have the ${scope} scope.`);

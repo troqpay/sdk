@@ -66,10 +66,8 @@ export const conflict = (code: string, message: string) =>
 export const business = (code: string, message: string, extra: ErrorExtra = {}) =>
   new ApiError(422, "business_error", code, message, extra);
 
-export const rateLimited = (retryAfterSeconds: number) =>
-  new ApiError(429, "rate_limit_error", "rate_limited", "Too many requests. Try again later.", {
-    retryAfterSeconds,
-  });
+export const rateLimited = (retryAfterSeconds: number, message = "Too many requests. Try again later.") =>
+  new ApiError(429, "rate_limit_error", "rate_limited", message, { retryAfterSeconds });
 
 export const providerUnavailable = (message: string) =>
   new ApiError(503, "provider_error", "provider_unavailable", message, { retryable: true });

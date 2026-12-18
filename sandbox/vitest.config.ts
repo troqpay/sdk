@@ -15,6 +15,11 @@ export default defineConfig(async () => {
             STELLAR_MODE: "offline",
             CLOCK_MODE: "manual",
             ADMIN_TOKEN: "test-admin-token",
+            // A test file opens more accounts in an hour than the production
+            // caps allow (20 an hour, 50 a day); those defaults are tested on
+            // signupCapacity directly.
+            SIGNUPS_PER_HOUR: "100",
+            SIGNUPS_PER_DAY: "300",
           },
         },
       }),

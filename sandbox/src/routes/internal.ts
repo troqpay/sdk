@@ -12,7 +12,7 @@ import { NETWORK_ID, NETWORK_PASSPHRASE } from "../chain/network";
 import { accountSequence, friendbot, sendTransaction } from "../chain/rpc";
 import { signupCapacity } from "../domain/accounts";
 import { homeDomain as homeDomainOf, stellarMode } from "../env";
-import { wakeClock, type AppEnv, type Ctx } from "../http";
+import { rowsSpent, wakeClock, type AppEnv, type Ctx } from "../http";
 import { ISSUER_XLM_KEY, runTick } from "../jobs";
 import { ApiError, providerUnavailable, unauthorized } from "../lib/errors";
 import { restoreProgress, startRestore } from "../restore";
@@ -45,8 +45,9 @@ export function registerInternal(app: Hono<AppEnv>): void {
    * payment due 10 minutes ago, or a webhook due 15 minutes ago means the
    * clock is stuck. Also 503 when new accounts are refused (the sign-up cap
    * is reached), the issuer runs low on XLM for new wallets, or outside
-   * payments have not been read for 10 minutes (testnet). Says which
-   * part, never what or whose.
+   * payments have not been read for 10 minutes (testnet), and when the
+   * sandbox wrote its rows for the day and refuses writes until 00:00 UTC.
+   * Says which part, never what or whose.
    */
   app.get("/health", async (c) => {
     const now = c.get("now");
@@ -60,6 +61,7 @@ export function registerInternal(app: Hono<AppEnv>): void {
     const issuerXlm = await c.get("db").first<{ value: string }>("SELECT value FROM clock_state WHERE key = ?", ISSUER_XLM_KEY);
     const incomingAt = await c.get("db").first<{ value: string }>("SELECT value FROM clock_state WHERE key = 'events_checked_at'");
     const capacity = await signupCapacity(c.get("db"), c.env, now);
+    const closed = await rowsSpent(c.get("db"), c.env, now);
     const state = (since: number | null | undefined, limitMs: number) =>
       since !== null && since !== undefined && since < now - limitMs ? "stalled" : "ok";
     const checks = {
@@ -71,6 +73,7 @@ export function registerInternal(app: Hono<AppEnv>): void {
       incoming: stellarMode(c.env) === "testnet" ? state(incomingAt ? Number(incomingAt.value) : null, 10 * 60_000) : "ok",
       signups: capacity.open ? "ok" : "limited",
       funding: issuerXlm && BigInt(issuerXlm.value) < ISSUER_XLM_LOW_STROOPS ? "low" : "ok",
+      writes: closed ? "closed" : "ok",
     };
     const ok = Object.values(checks).every((value) => value === "ok");
     c.header("Cache-Control", "no-store");

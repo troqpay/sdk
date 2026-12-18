@@ -7,12 +7,12 @@ import { emitDeposit, insertDeposit, processPayout, type Flow } from "../domain/
 import { serializeAccount, serializeDeposit, serializePayout, type DepositRow, type PayoutRow, type RecipientRow } from "../domain/model";
 import { priceDeposit, type DepositRail } from "../domain/pricing";
 import { scenarioFor } from "../domain/special";
-import { simulationDelayMs } from "../env";
-import { auth, consumeWindow, idempotent, readBody, SIGNUPS_PER_IP_PER_MINUTE, wakeClock, type AppEnv, type Ctx } from "../http";
+import { simulationDelayMs, stellarMode } from "../env";
+import { auth, consumeWindows, idempotent, readBody, signupWindows, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
 import { ApiError, business, conflict, invalidField, notFound } from "../lib/errors";
 import { format, formatUsdc } from "../lib/money";
-import { newId, sha256Hex } from "../lib/util";
+import { addressHash, newId } from "../lib/util";
 
 /** Which rail each currency arrives by on the receiving details. */
 const INCOMING: Record<string, readonly DepositRail[]> = {
@@ -29,10 +29,11 @@ function flowOf(c: Ctx): Flow {
 
 export function registerSandbox(app: Hono<AppEnv>): void {
   app.post("/v1/sandbox/accounts", async (c) => {
-    // A classroom or an office shares one IP address, so the limit is per minute and generous.
-    // Counted in D1, exact on every instance; the address is kept only as a hash.
-    const address = await sha256Hex(c.req.header("cf-connecting-ip") ?? "local");
-    await consumeWindow(c.get("db"), `signups:${address.slice(0, 32)}`, SIGNUPS_PER_IP_PER_MINUTE, 60_000, c.get("now"));
+    // Counted in D1, exact on every instance; the address is kept only as a
+    // keyed hash. A classroom shares one address: raise SIGNUPS_PER_IP_PER_HOUR
+    // (and SIGNUPS_PER_HOUR, SIGNUPS_PER_DAY) for a workshop.
+    const address = await addressHash(c.env.WALLET_KEY, stellarMode(c.env) === "offline", c.req.header("cf-connecting-ip") ?? "local");
+    await consumeWindows(c.get("db"), signupWindows(c.env, address), c.get("now"));
     const body = await readBody(
       c,
       z.object({

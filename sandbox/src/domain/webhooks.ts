@@ -27,9 +27,9 @@ export const EVENT_TYPES = [
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
-/** Endpoints per account and resends per account and hour, as in production. */
+/** Endpoints per account, as in production; resends per account and hour, lower in the sandbox. */
 export const MAX_WEBHOOK_ENDPOINTS = 10;
-export const RESENDS_PER_HOUR = 300;
+export const RESENDS_PER_HOUR = 30;
 
 /** IPv4 ranges that are not the public internet (loopback, private, link-local, reserved). */
 const PRIVATE_IPV4: ReadonlyArray<readonly [number, number]> = [

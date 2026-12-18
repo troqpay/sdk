@@ -43,7 +43,7 @@ import {
 import { addTransaction } from "./domain/ledger";
 import { deliverDue, type EndpointCache } from "./domain/webhooks";
 import { Db, Writes } from "./lib/db";
-import { RATE_WINDOW_RETENTION_MS } from "./http";
+import { RATE_WINDOW_RETENTION_MS, recordRowsWritten, rowsSpent } from "./http";
 import { formatUsdc } from "./lib/money";
 import { decryptSecret, encryptSecret, newId, parseJson, sha256Hex } from "./lib/util";
 import { activeRestore, advanceRestore, startRestore } from "./restore";
@@ -59,6 +59,8 @@ const DUE_PER_CYCLE = 8;
 const DELIVERIES_PER_CYCLE = 10;
 const OPS_PER_CYCLE = 20;
 const INGEST_EVERY_MS = 60_000;
+const DAY_MS = 86_400_000;
+
 /** A step that failed waits this long: a failure that persists must not spin the clock. */
 export const STEP_RETRY_MS = 30_000;
 /** Leave room for the bookkeeping at the end of the cycle. */
@@ -73,6 +75,8 @@ type Cycle = Flow & {
   failed: boolean;
   /** A testnet restore is running: other movements wait. */
   restoring: boolean;
+  /** The sandbox wrote its rows for the day: webhooks and new wallets wait for 00:00 UTC. */
+  rowsSpent: boolean;
 };
 
 function count(cycle: Cycle, key: string, amount = 1) {
@@ -102,8 +106,8 @@ async function advanceDeposits(cycle: Cycle): Promise<void> {
 }
 
 async function advancePayouts(cycle: Cycle): Promise<void> {
-  const due = await cycle.db.all<PayoutRow & { op_status: string | null; wallet_address: string }>(
-    `SELECT p.*, o.status AS op_status, a.wallet_address FROM payouts p
+  const due = await cycle.db.all<PayoutRow & { op_status: string | null; op_created_at: number | null; wallet_address: string }>(
+    `SELECT p.*, o.status AS op_status, o.created_at AS op_created_at, a.wallet_address FROM payouts p
      JOIN accounts a ON a.id = p.account_id
      LEFT JOIN chain_ops o ON o.id = p.chain_op_id
      WHERE p.due_at IS NOT NULL AND p.due_at <= ? ORDER BY p.due_at LIMIT ?`,
@@ -534,12 +538,15 @@ async function nextDue(cycle: Cycle): Promise<number | null> {
      FROM (
        SELECT MIN(due_at) AS t FROM deposits WHERE due_at IS NOT NULL
        UNION ALL SELECT MIN(due_at) FROM payouts WHERE due_at IS NOT NULL
-       UNION ALL SELECT MIN(next_attempt_at) FROM deliveries WHERE status = 'pending'
+       UNION ALL SELECT MIN(next_attempt_at) FROM deliveries WHERE status = 'pending' AND ? = 0
      )`,
+    cycle.rowsSpent ? 1 : 0,
   );
   const candidates: number[] = [];
   if (row?.next !== null && row?.next !== undefined) candidates.push(row.next);
   if ((row?.ops ?? 0) > 0) candidates.push(cycle.now + (cycle.mode === "offline" ? 250 : 3_000));
+  // Webhooks wait for the next UTC day, when the rows count starts again.
+  if (cycle.rowsSpent) candidates.push(Math.floor(cycle.now / DAY_MS) * DAY_MS + DAY_MS);
   if (cycle.soon) candidates.push(cycle.now + 1_000);
   else if (cycle.failed) candidates.push(cycle.now + STEP_RETRY_MS);
   return candidates.length === 0 ? null : Math.min(...candidates);
@@ -559,7 +566,13 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     soon: false,
     failed: false,
     restoring: false,
+    rowsSpent: false,
   };
+  try {
+    cycle.rowsSpent = await rowsSpent(db, env, now);
+  } catch (error) {
+    console.error("[clock] could not read the rows written today", error);
+  }
   // Each step on its own: one that fails drops what it had not committed and
   // the cycle goes on, so a stuck movement never stops webhooks or deposits.
   const errors: string[] = [];
@@ -585,7 +598,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
   else {
     await step("chain", () => settleTestnet(cycle));
     await step("incoming", () => ingestExternalUsdc(cycle));
-    if (!cycle.restoring) await step("wallets", () => fillWalletPool(cycle));
+    if (!cycle.restoring && !cycle.rowsSpent) await step("wallets", () => fillWalletPool(cycle));
   }
   await step("settlements", () => applySettlements(cycle));
   // Once an hour: rate windows no request will look at again.
@@ -595,7 +608,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     });
   }
   await step("webhooks", async () => {
-    if (!hasBudget(cycle)) return;
+    if (cycle.rowsSpent || !hasBudget(cycle)) return;
     const delivered = await deliverDue(db, cycle.writes, {
       now,
       limit: DELIVERIES_PER_CYCLE,
@@ -615,5 +628,7 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
       if (deleted > 0) count(cycle, "idle_accounts_deleted", deleted);
     });
   }
-  return { next: await nextDue(cycle), processed: cycle.processed, queries: db.used, errors };
+  const next = await nextDue(cycle);
+  await recordRowsWritten(db, now);
+  return { next, processed: cycle.processed, queries: db.used, errors };
 }

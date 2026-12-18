@@ -4,6 +4,8 @@
  */
 export class Db {
   used = 0;
+  /** Rows D1 reports written through this Db: what its daily free quota counts. */
+  written = 0;
 
   constructor(
     readonly d1: D1Database,
@@ -18,27 +20,39 @@ export class Db {
     return this.d1.prepare(sql).bind(...params.map((value) => (value === undefined ? null : value)));
   }
 
+  /** The first row. Runs the query as `all` (D1's `first` adds no LIMIT either) to read what it wrote. */
   async first<T>(sql: string, ...params: unknown[]): Promise<T | null> {
     this.used += 1;
-    return this.stmt(sql, ...params).first<T>();
+    const result = await this.stmt(sql, ...params).all<T>();
+    this.track(result);
+    return result.results[0] ?? null;
   }
 
   async all<T>(sql: string, ...params: unknown[]): Promise<T[]> {
     this.used += 1;
     const result = await this.stmt(sql, ...params).all<T>();
+    this.track(result);
     return result.results;
   }
 
   async run(sql: string, ...params: unknown[]): Promise<D1Result> {
     this.used += 1;
-    return this.stmt(sql, ...params).run();
+    const result = await this.stmt(sql, ...params).run();
+    this.track(result);
+    return result;
   }
 
   /** Runs statements in one round trip, in a transaction. Counted one by one. */
   async batch(statements: D1PreparedStatement[]): Promise<D1Result[]> {
     if (statements.length === 0) return [];
     this.used += statements.length;
-    return this.d1.batch(statements);
+    const results = await this.d1.batch(statements);
+    for (const result of results) this.track(result);
+    return results;
+  }
+
+  private track(result: D1Result): void {
+    this.written += result.meta?.rows_written ?? 0;
   }
 }
 

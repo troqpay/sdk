@@ -26,7 +26,7 @@
   // location; each instance also counts on its own. Matches API_KEY_RATE in
   // src/http.ts. Exact limits live in D1 (rate_windows).
   "ratelimits": [
-    { "name": "API_KEY_LIMITER", "namespace_id": "940001", "simple": { "limit": 100, "period": 10 } }
+    { "name": "API_KEY_LIMITER", "namespace_id": "940001", "simple": { "limit": 60, "period": 60 } }
   ],
   // Watchdog: wakes the clock every minute and reads outside USDC on testnet.
   "triggers": { "crons": ["* * * * *"] },
@@ -59,7 +59,7 @@
         "bindings": [{ "name": "CLOCK", "class_name": "Clock" }]
       },
       "ratelimits": [
-        { "name": "API_KEY_LIMITER", "namespace_id": "940001", "simple": { "limit": 100, "period": 10 } }
+        { "name": "API_KEY_LIMITER", "namespace_id": "940001", "simple": { "limit": 60, "period": 60 } }
       ],
       "triggers": { "crons": [] },
       "vars": {
@@ -69,7 +69,12 @@
         "PUBLIC_BASE_URL": "http://localhost:8787",
         "WALLET_BATCH_SIZE": "4",
         "POOL_TARGET": "0",
-        "D1_QUERY_BUDGET": "45"
+        "D1_QUERY_BUDGET": "45",
+        // Local, with no quota to protect: a room shares this sandbox as plan B.
+        "SIGNUPS_PER_IP_PER_HOUR": "1000",
+        "SIGNUPS_PER_HOUR": "1000",
+        "SIGNUPS_PER_DAY": "5000",
+        "ROWS_WRITTEN_PER_DAY": "100000000"
       }
     }
   }

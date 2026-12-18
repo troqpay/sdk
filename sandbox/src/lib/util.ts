@@ -79,13 +79,34 @@ function fromBase64(value: string): Uint8Array {
  * testnet; a fixed key derived from text in offline mode, where nothing has
  * value.
  */
-async function walletKey(walletKeyBase64: string | undefined, offline: boolean): Promise<CryptoKey> {
+async function walletKeyBytes(walletKeyBase64: string | undefined, offline: boolean): Promise<Uint8Array> {
   let raw: Uint8Array;
   if (walletKeyBase64) raw = fromBase64(walletKeyBase64);
   else if (offline) raw = await sha256Bytes("troqpay-sandbox-offline-wallet-key");
   else throw new Error("WALLET_KEY is not set");
   if (raw.length !== 32) throw new Error("WALLET_KEY must be 32 bytes in base64");
-  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+  return raw;
+}
+
+async function walletKey(walletKeyBase64: string | undefined, offline: boolean): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", await walletKeyBytes(walletKeyBase64, offline), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+/**
+ * An IP address as a keyed hash (HMAC-SHA256), so a stored count cannot be
+ * traced back to the address by hashing every IPv4 address. The HMAC key is
+ * derived from WALLET_KEY with HKDF, apart from the key that encrypts wallets.
+ */
+export async function addressHash(walletKeyBase64: string | undefined, offline: boolean, address: string): Promise<string> {
+  const base = await crypto.subtle.importKey("raw", await walletKeyBytes(walletKeyBase64, offline), "HKDF", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: encoder.encode("troqpay-sandbox/address-hash") },
+    base,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
+    false,
+    ["sign"],
+  );
+  return toHex(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(address))));
 }
 
 export async function encryptSecret(

@@ -323,10 +323,19 @@ export async function cancelPayout(flow: Flow, row: PayoutRow): Promise<PayoutRo
   return next;
 }
 
+/**
+ * A payout whose money has not left the wallet yet is checked again soon for
+ * its first minute, then every 30 seconds: a slow network must not rewrite
+ * it every few seconds for hours.
+ */
+export const PAYOUT_RECHECK_MS = 3_000;
+export const PAYOUT_SLOW_RECHECK_MS = 30_000;
+export const PAYOUT_FAST_RECHECK_FOR_MS = 60_000;
+
 /** A payout is due: complete it, or follow its special value. */
 export async function onPayoutDue(
   flow: Flow,
-  row: PayoutRow & { op_status: string | null },
+  row: PayoutRow & { op_status: string | null; op_created_at?: number | null },
   wallet: string,
 ): Promise<void> {
   if (row.status === "awaiting_approval") {
@@ -343,7 +352,11 @@ export async function onPayoutDue(
     if (row.op_status !== null && !["done", "applied"].includes(row.op_status)) {
       if (row.op_status === "failed") {
         await failPayout(flow, row, wallet, { code: "network_error", message: "The payment could not leave the wallet." }, false);
-      } else updatePayout(flow, row, { due_at: flow.now + 3_000 });
+      } else {
+        const waited = flow.now - (row.op_created_at ?? flow.now);
+        const delay = waited < PAYOUT_FAST_RECHECK_FOR_MS ? PAYOUT_RECHECK_MS : PAYOUT_SLOW_RECHECK_MS;
+        updatePayout(flow, row, { due_at: flow.now + delay });
+      }
       return;
     }
     if (row.scenario === "fail") {

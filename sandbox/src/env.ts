@@ -19,9 +19,12 @@ export interface Env {
   POOL_TARGET?: string;
   /** Cloudflare rate limiter per API key, best effort; each instance also counts. */
   API_KEY_LIMITER?: RateLimit;
-  /** New sandbox accounts across all servers, per hour and per day. */
+  /** New sandbox accounts across all servers, per hour and per day, and per IP address and hour. */
   SIGNUPS_PER_HOUR?: string;
   SIGNUPS_PER_DAY?: string;
+  SIGNUPS_PER_IP_PER_HOUR?: string;
+  /** Rows the sandbox may write in a UTC day before it refuses writes (ROWS_WRITTEN_PER_DAY in http.ts). */
+  ROWS_WRITTEN_PER_DAY?: string;
   /** Secrets (wrangler secret put). Test values only. */
   ISSUER_SECRET?: string;
   WALLET_KEY?: string;

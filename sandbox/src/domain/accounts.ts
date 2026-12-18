@@ -8,6 +8,9 @@ import type { AccountRow } from "./model";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+/** New accounts across every server; the busiest day so far opened 30. SIGNUPS_PER_HOUR and SIGNUPS_PER_DAY change them. */
+export const SIGNUPS_PER_HOUR = 20;
+export const SIGNUPS_PER_DAY = 50;
 
 /**
  * Sign-ups across every server: each new account takes a funded testnet
@@ -19,8 +22,8 @@ export async function signupCapacity(
   env: Env,
   now: number,
 ): Promise<{ open: true } | { open: false; retryAfterSeconds: number }> {
-  const perHour = numberVar(env.SIGNUPS_PER_HOUR, 100);
-  const perDay = numberVar(env.SIGNUPS_PER_DAY, 300);
+  const perHour = numberVar(env.SIGNUPS_PER_HOUR, SIGNUPS_PER_HOUR);
+  const perDay = numberVar(env.SIGNUPS_PER_DAY, SIGNUPS_PER_DAY);
   const row = await db.first<{ hour: number; day: number; hourStart: number | null; dayStart: number | null }>(
     `SELECT SUM(CASE WHEN created_at > ? THEN 1 ELSE 0 END) AS hour, COUNT(*) AS day,
             MIN(CASE WHEN created_at > ? THEN created_at END) AS hourStart, MIN(created_at) AS dayStart
