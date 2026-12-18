@@ -16,6 +16,7 @@ import { wakeClock, type AppEnv, type Ctx } from "../http";
 import { ISSUER_XLM_KEY, runTick } from "../jobs";
 import { ApiError, providerUnavailable, unauthorized } from "../lib/errors";
 import { restoreProgress, startRestore } from "../restore";
+import { deletedAccounts } from "../retention";
 
 /** Below this the issuer has XLM for about 300 more wallets: /health says so. */
 const ISSUER_XLM_LOW_STROOPS = 1_000n * 10_000_000n;
@@ -129,17 +130,28 @@ export function registerInternal(app: Hono<AppEnv>): void {
     return c.json(await runTick(c.env, Date.now()));
   });
 
-  /** Program metrics (keys issued, first call, activated, first webhook) and the latest testnet restore. */
+  /**
+   * Program metrics (keys issued, first call, activated, first webhook),
+   * counting the idle accounts deleted, and the latest testnet restore.
+   */
   app.get("/internal/metrics", async (c) => {
     await requireAdmin(c);
     const db = c.get("db");
-    const row = await db.first<Record<string, number>>(
+    const row = await db.first<Record<string, number | null>>(
       `SELECT COUNT(*) AS accounts,
               SUM(CASE WHEN first_call_at IS NOT NULL THEN 1 ELSE 0 END) AS called,
               SUM(CASE WHEN first_deposit_completed_at IS NOT NULL THEN 1 ELSE 0 END) AS activated,
               SUM(CASE WHEN first_webhook_ok_at IS NOT NULL THEN 1 ELSE 0 END) AS webhook_ok
        FROM accounts`,
     );
-    return c.json({ ...(row ?? {}), restore: await restoreProgress(db) });
+    const deleted = await deletedAccounts(db);
+    return c.json({
+      accounts: (row?.accounts ?? 0) + deleted.accounts,
+      called: (row?.called ?? 0) + deleted.called,
+      activated: (row?.activated ?? 0) + deleted.activated,
+      webhook_ok: (row?.webhook_ok ?? 0) + deleted.webhook_ok,
+      deleted: deleted.accounts,
+      restore: await restoreProgress(db),
+    });
   });
 }

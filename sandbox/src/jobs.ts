@@ -46,6 +46,7 @@ import { RATE_WINDOW_RETENTION_MS } from "./http";
 import { formatUsdc } from "./lib/money";
 import { decryptSecret, encryptSecret, newId, parseJson, sha256Hex } from "./lib/util";
 import { activeRestore, advanceRestore, startRestore } from "./restore";
+import { deleteIdleAccounts, IDLE_PURGE_QUERIES } from "./retention";
 
 warmUpSigning();
 
@@ -577,5 +578,14 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     if (delivered === DELIVERIES_PER_CYCLE) cycle.soon = true;
     count(cycle, "deliveries", delivered);
   });
+  // Once an hour, last: accounts with no API call for 90 days. Waits for the
+  // next hour when the cycle has no room left.
+  if (now % 3_600_000 < 60_000) {
+    await step("idle_accounts", async () => {
+      if (db.remaining() <= RESERVE_QUERIES + IDLE_PURGE_QUERIES) return;
+      const deleted = await deleteIdleAccounts(db, now);
+      if (deleted > 0) count(cycle, "idle_accounts_deleted", deleted);
+    });
+  }
   return { next: await nextDue(cycle), processed: cycle.processed, queries: db.used, errors };
 }

@@ -94,14 +94,15 @@ export async function createSandboxAccount(
     wallet_address: wallet,
     created_at: now,
     first_call_at: null,
+    last_call_at: now,
     first_deposit_completed_at: null,
     first_webhook_ok_at: null,
   };
   const apiKey = `tpk_test_${randomBase62(40)}`;
   await db.batch([
     db.stmt(
-      `INSERT INTO accounts (id, email, type, name, country, status, wallet_address, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO accounts (id, email, type, name, country, status, wallet_address, created_at, last_call_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       account.id,
       account.email,
       account.type,
@@ -110,6 +111,7 @@ export async function createSandboxAccount(
       account.status,
       account.wallet_address,
       account.created_at,
+      account.last_call_at,
     ),
     db.stmt(
       "INSERT INTO api_keys (id, account_id, secret_hash, last_four, scopes, created_at) VALUES (?, ?, ?, ?, ?, ?)",

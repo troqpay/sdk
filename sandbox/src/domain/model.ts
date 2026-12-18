@@ -12,6 +12,7 @@ export type AccountRow = {
   wallet_address: string;
   created_at: number;
   first_call_at: number | null;
+  last_call_at: number | null;
   first_deposit_completed_at: number | null;
   first_webhook_ok_at: number | null;
 };

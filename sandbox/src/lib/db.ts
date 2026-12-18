@@ -35,10 +35,10 @@ export class Db {
   }
 
   /** Runs statements in one round trip, in a transaction. Counted one by one. */
-  async batch(statements: D1PreparedStatement[]): Promise<void> {
-    if (statements.length === 0) return;
+  async batch(statements: D1PreparedStatement[]): Promise<D1Result[]> {
+    if (statements.length === 0) return [];
     this.used += statements.length;
-    await this.d1.batch(statements);
+    return this.d1.batch(statements);
   }
 }
 

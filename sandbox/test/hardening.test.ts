@@ -6,6 +6,7 @@
  * have a cap across servers, bodies a size limit, and the issuer keeps XLM
  * for its own fees (security assessment of 18/12/2026). Request limits are
  * shared through Cloudflare's rate limiters, and resends through D1.
+ * Accounts with no API call for 90 days are deleted.
  */
 import { Keypair } from "@stellar/stellar-base";
 import { env, SELF } from "cloudflare:test";
@@ -20,8 +21,10 @@ import type { Env } from "../src/env";
 import { consumeWindow, rateLimit } from "../src/http";
 import { runTick } from "../src/jobs";
 import { Db, Writes } from "../src/lib/db";
+import { restoreAmounts } from "../src/restore";
+import { deleteIdleAccounts, IDLE_ACCOUNT_MS } from "../src/retention";
 import { FakeTestnet } from "./fake-testnet";
-import { call, newAccount, op } from "./helpers";
+import { call, newAccount, op, settle, webhookSink } from "./helpers";
 
 const issuer = Keypair.random();
 const asset = testUsdc(issuer.publicKey());
@@ -424,5 +427,178 @@ describe("rate limits", () => {
     expect(await value<number>("SELECT COUNT(*) AS value FROM rate_windows")).toBe(2);
     await runTick(env as unknown as Env, hour + 5_000);
     expect(await value<string>("SELECT group_concat(key) AS value FROM rate_windows")).toBe("resend:recent");
+  });
+});
+
+describe("idle accounts", () => {
+  const HOUR = 3_600_000;
+  const DAY = 24 * HOUR;
+  const OWNED = ["api_keys", "quotes", "deposits", "recipients", "payouts", "transactions", "webhook_endpoints", "events",
+    "deliveries", "idempotency", "chain_ops"];
+
+  async function idleSince(id: string, at: number) {
+    await env.DB.prepare("UPDATE accounts SET last_call_at = ? WHERE id = ?").bind(at, id).run();
+  }
+
+  async function owned(id: string): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    for (const table of OWNED) {
+      counts[table] = (await value<number>(`SELECT COUNT(*) AS value FROM ${table} WHERE account_id = ?`, id)) ?? 0;
+    }
+    return counts;
+  }
+
+  async function metrics(): Promise<Record<string, unknown>> {
+    const response = await SELF.fetch("https://sandbox.troqpay.com/internal/metrics", { headers: { authorization: "Bearer test-admin-token" } });
+    expect(response.status).toBe(200);
+    return (await response.json()) as Record<string, unknown>;
+  }
+
+  it("writes the last call when the account opens, then at most once a day", async () => {
+    const { id, key } = await newAccount();
+    const opened = await value<number>("SELECT created_at AS value FROM accounts WHERE id = ?", id);
+    expect(await value<number>("SELECT last_call_at AS value FROM accounts WHERE id = ?", id)).toBe(opened);
+
+    expect((await call("GET", "/account", { key })).status).toBe(200);
+    const first = await value<number>("SELECT first_call_at AS value FROM accounts WHERE id = ?", id);
+    expect(first).toBeGreaterThanOrEqual(opened!);
+
+    await idleSince(id, now - HOUR);
+    expect((await call("GET", "/account", { key })).status).toBe(200);
+    expect(await value<number>("SELECT last_call_at AS value FROM accounts WHERE id = ?", id)).toBe(now - HOUR);
+
+    await idleSince(id, now - DAY - 1);
+    expect((await call("GET", "/account", { key })).status).toBe(200);
+    expect(await value<number>("SELECT last_call_at AS value FROM accounts WHERE id = ?", id)).toBeGreaterThanOrEqual(now);
+    expect(await value<number>("SELECT first_call_at AS value FROM accounts WHERE id = ?", id)).toBe(first);
+  });
+
+  it("deletes an account with no API call for 90 days, with all it had, once an hour, and the metrics keep counting it", async () => {
+    const sink = webhookSink();
+    const idle = await newAccount();
+    const active = await newAccount();
+    await op("createWebhookEndpoint", "/webhook-endpoints", { key: idle.key, body: { url: "https://hooks.example.com/ok", events: ["deposit.created"] } });
+    await op("createDeposit", "/deposits", { key: idle.key, body: { rail: "pix", amount: "500.00" } });
+    await settle(11_000, sink.fetch);
+    const recipient = await op("createRecipient", "/recipients", { key: idle.key, body: { type: "spei", name: "Luis Pérez", clabe: "012180001183597198" } });
+    const quote = await op("createQuote", "/quotes", { key: idle.key, body: { type: "payout", recipientId: recipient.json.id, sourceAmount: "10.00" } });
+    const payout = await op("createPayout", "/payouts", {
+      key: idle.key,
+      body: { quoteId: quote.json.id, recipientId: recipient.json.id, purpose: "other_services" },
+      headers: { "idempotency-key": crypto.randomUUID() },
+    });
+    expect(payout.status).toBe(201);
+    await settle(11_000, sink.fetch);
+    await op("createDeposit", "/deposits", { key: active.key, body: { rail: "pix", amount: "50.00" } });
+
+    const before = await owned(idle.id);
+    for (const table of OWNED) expect(before[table], table).toBeGreaterThan(0);
+    const wallet = (await value<string>("SELECT wallet_address AS value FROM accounts WHERE id = ?", idle.id))!;
+    await env.DB.prepare("INSERT INTO wallet_restores (restore_id, address, status) VALUES (1, ?, 'done')").bind(wallet).run();
+    expect(await value<number>("SELECT COUNT(*) AS value FROM wallets WHERE address = ? AND account_id = ?", wallet, idle.id)).toBe(1);
+    const activeBefore = await owned(active.id);
+
+    const hour = Math.ceil(Date.now() / HOUR) * HOUR;
+    await idleSince(idle.id, hour - IDLE_ACCOUNT_MS);
+    // Within a day of the 90 days, outside the first minute of the hour: kept.
+    await idleSince(active.id, hour - IDLE_ACCOUNT_MS + DAY);
+    await runTick(env as unknown as Env, hour + 30 * 60_000, { fetch: sink.fetch });
+    expect(await value<number>("SELECT COUNT(*) AS value FROM accounts")).toBe(2);
+
+    const result = await runTick(env as unknown as Env, hour + 5_000, { fetch: sink.fetch });
+    expect(result.errors).toEqual([]);
+    expect(result.processed.idle_accounts_deleted).toBe(1);
+    expect(await value<number>("SELECT COUNT(*) AS value FROM accounts WHERE id = ?", idle.id)).toBe(0);
+    expect(await owned(idle.id)).toEqual(Object.fromEntries(OWNED.map((table) => [table, 0])));
+    expect(await value<number>("SELECT COUNT(*) AS value FROM wallets WHERE address = ?", wallet)).toBe(0);
+    expect(await value<number>("SELECT COUNT(*) AS value FROM wallet_restores WHERE address = ?", wallet)).toBe(0);
+    // The other account keeps everything (its deposit moved on in the cycles).
+    const activeAfter = await owned(active.id);
+    for (const table of OWNED) expect(activeAfter[table], table).toBeGreaterThanOrEqual(activeBefore[table]!);
+    expect(activeAfter).toMatchObject({ api_keys: 1, deposits: 1 });
+
+    const refused = await call("GET", "/account", { key: idle.key });
+    expect(refused.status).toBe(401);
+    expect((refused.body as { error: { code: string } }).error.code).toBe("invalid_api_key");
+    expect(await metrics()).toMatchObject({ accounts: 2, called: 2, activated: 2, webhook_ok: 1, deleted: 1 });
+  });
+
+  it("waits for a movement on the chain and for a testnet restore, and keeps an account that calls again", async () => {
+    const db = new Db(env.DB);
+    const moving = await newAccount();
+    const back = await newAccount();
+    const plain = await newAccount();
+    for (const { id } of [moving, back, plain]) await idleSince(id, now - IDLE_ACCOUNT_MS - 1);
+    const wallet = (await value<string>("SELECT wallet_address AS value FROM accounts WHERE id = ?", plain.id))!;
+    await env.DB.prepare("INSERT INTO chain_ops (id, kind, account_id, role, status, created_at) VALUES ('op_1', 'mint', ?, 'deposit', 'submitted', ?)")
+      .bind(moving.id, now).run();
+    await env.DB.prepare("INSERT INTO chain_ops (id, kind, destination, role, status, created_at) VALUES ('op_2', 'payment', ?, 'payout', 'pending', ?)")
+      .bind(wallet, now).run();
+    expect((await call("GET", "/account", { key: back.key })).status).toBe(200);
+
+    expect(await deleteIdleAccounts(db, now)).toBe(0);
+    await env.DB.prepare("UPDATE chain_ops SET status = 'applied'").run();
+    await env.DB.prepare("INSERT INTO testnet_restores (status, detected_at) VALUES ('restoring', ?)").bind(now).run();
+    expect(await deleteIdleAccounts(db, now)).toBe(0);
+    await env.DB.prepare("UPDATE testnet_restores SET status = 'done'").run();
+    await env.DB.prepare("INSERT INTO clock_state (key, value) VALUES ('deleted_accounts', ?)")
+      .bind(JSON.stringify({ accounts: 5, called: 3, activated: 1, webhook_ok: 1 })).run();
+    expect(await deleteIdleAccounts(db, now)).toBe(2);
+    expect(await value<string>("SELECT group_concat(id) AS value FROM accounts")).toBe(back.id);
+    expect(JSON.parse((await value<string>("SELECT value FROM clock_state WHERE key = 'deleted_accounts'"))!)).toEqual({
+      accounts: 7,
+      called: 3,
+      activated: 1,
+      webhook_ok: 1,
+    });
+  });
+
+  it("keeps a payment the deleted account made to another account, which a testnet restore counts", async () => {
+    const db = new Db(env.DB);
+    const sender = await newAccount();
+    const receiver = await newAccount();
+    const to = (await value<string>("SELECT wallet_address AS value FROM accounts WHERE id = ?", receiver.id))!;
+    await op("createDeposit", "/deposits", { key: sender.key, body: { rail: "pix", amount: "500.00" } });
+    await settle();
+    const recipient = await op("createRecipient", "/recipients", { key: sender.key, body: { type: "stellar", name: "Receiver", address: to } });
+    const quote = await op("createQuote", "/quotes", { key: sender.key, body: { type: "payout", recipientId: recipient.json.id, targetAmount: "20.00" } });
+    const payout = await op("createPayout", "/payouts", {
+      key: sender.key,
+      body: { quoteId: quote.json.id, recipientId: recipient.json.id, purpose: "other_services" },
+      headers: { "idempotency-key": crypto.randomUUID() },
+    });
+    expect(payout.status).toBe(201);
+    await settle();
+    const before = (await restoreAmounts(db, [to])).get(to);
+    expect(before).toBeGreaterThan(0n);
+
+    await idleSince(sender.id, now - IDLE_ACCOUNT_MS - 1);
+    expect(await deleteIdleAccounts(db, now)).toBe(1);
+    expect((await restoreAmounts(db, [to])).get(to)).toBe(before);
+    expect(await value<number>("SELECT COUNT(*) AS value FROM chain_ops WHERE account_id = ?", sender.id)).toBe(1);
+  });
+
+  it("counts an account without a last call from its opening", async () => {
+    const old = await newAccount();
+    const recent = await newAccount();
+    await env.DB.prepare("UPDATE accounts SET last_call_at = NULL, created_at = ? WHERE id = ?").bind(now - IDLE_ACCOUNT_MS - 1, old.id).run();
+    await env.DB.prepare("UPDATE accounts SET last_call_at = NULL WHERE id = ?").bind(recent.id).run();
+    expect(await deleteIdleAccounts(new Db(env.DB), now)).toBe(1);
+    expect(await value<string>("SELECT group_concat(id) AS value FROM accounts")).toBe(recent.id);
+  });
+
+  it("refuses a call whose account is deleted after its key is read", async () => {
+    const { id, key } = await newAccount();
+    await idleSince(id, now - IDLE_ACCOUNT_MS - 1);
+    // The write limit is counted between reading the key and writing the last call.
+    await env.DB.prepare(`CREATE TRIGGER purge_between AFTER INSERT ON rate_windows BEGIN DELETE FROM accounts WHERE id = '${id}'; END`).run();
+    try {
+      const refused = await call("POST", "/recipients", { key, body: { type: "spei", name: "Luis Pérez", clabe: "012180001183597198" } });
+      expect(refused.status).toBe(401);
+      expect((refused.body as { error: { code: string } }).error.code).toBe("invalid_api_key");
+      expect(await value<number>("SELECT COUNT(*) AS value FROM recipients")).toBe(0);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER purge_between").run();
+    }
   });
 });

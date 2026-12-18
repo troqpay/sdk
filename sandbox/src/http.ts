@@ -7,6 +7,7 @@ import type { Env } from "./env";
 import { ApiError, conflict, forbidden, invalid, rateLimited, unauthorized } from "./lib/errors";
 import { Db } from "./lib/db";
 import { sha256Hex } from "./lib/util";
+import { LAST_CALL_REFRESH_MS } from "./retention";
 
 export type Scope =
   | "read"
@@ -179,8 +180,18 @@ export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
     if (scope !== "read" && row.status !== "active") {
       throw forbidden("account_restricted", "This account cannot move money now.");
     }
-    if (row.first_call_at === null) {
-      await db.run("UPDATE accounts SET first_call_at = ? WHERE id = ? AND first_call_at IS NULL", c.get("now"), row.id);
+    // last_call_at keeps the account from being deleted as idle; written at
+    // most once a day.
+    const now = c.get("now");
+    if (row.first_call_at === null || row.last_call_at === null || now - row.last_call_at >= LAST_CALL_REFRESH_MS) {
+      const written = await db.run(
+        "UPDATE accounts SET first_call_at = COALESCE(first_call_at, ?), last_call_at = ? WHERE id = ?",
+        now,
+        now,
+        row.id,
+      );
+      // The account was deleted as idle after the key was read.
+      if (written.meta.changes === 0) throw unauthorized("invalid_api_key", "The API key is not valid.");
     }
     c.set("account", row);
     c.set("scopes", scopes);
