@@ -23,6 +23,7 @@ import {
   getLatestLedger,
   getTransaction,
   getTransferEvents,
+  RpcError,
   sendTransaction,
   type FetchFn,
 } from "./chain/rpc";
@@ -58,6 +59,8 @@ const DUE_PER_CYCLE = 8;
 const DELIVERIES_PER_CYCLE = 10;
 const OPS_PER_CYCLE = 20;
 const INGEST_EVERY_MS = 60_000;
+/** A step that failed waits this long: a failure that persists must not spin the clock. */
+export const STEP_RETRY_MS = 30_000;
 /** Leave room for the bookkeeping at the end of the cycle. */
 const RESERVE_QUERIES = 12;
 
@@ -66,6 +69,8 @@ type Cycle = Flow & {
   fetch: FetchFn;
   processed: Record<string, number>;
   soon: boolean;
+  /** A step failed: the next cycle waits STEP_RETRY_MS. */
+  failed: boolean;
   /** A testnet restore is running: other movements wait. */
   restoring: boolean;
 };
@@ -428,7 +433,22 @@ async function ingestExternalUsdc(cycle: Cycle): Promise<void> {
   const issuer = await issuerKeypair(env);
   const cursor = state.find((row) => row.key === "events_cursor")?.value;
   const from = cursor ? { cursor } : { startLedger: Math.max(1, (await getLatestLedger(env, cycle.fetch)) - 10) };
-  const result = await getTransferEvents(env, cycle.fetch, assetContractId(testUsdc(issuer.publicKey())), from);
+  let result: Awaited<ReturnType<typeof getTransferEvents>>;
+  try {
+    result = await getTransferEvents(env, cycle.fetch, assetContractId(testUsdc(issuer.publicKey())), from);
+  } catch (error) {
+    // The RPC keeps about 7 days of events, and refuses a cursor older than
+    // that on every call. Start again from the latest ledgers: the balances
+    // are on chain, only the record of older outside payments is skipped.
+    if (cursor && error instanceof RpcError && /ledger range/iu.test(error.message)) {
+      console.warn("[clock] the events cursor is older than the RPC history; starting again from the latest ledgers");
+      cycle.writes.add("DELETE FROM clock_state WHERE key = 'events_cursor'");
+      await cycle.writes.commit();
+      cycle.soon = true;
+      return;
+    }
+    throw error;
+  }
   const transfers = result.events
     .map((event) => ({ event, transfer: parseTransferEvent(event) }))
     .filter((item): item is { event: (typeof result.events)[number]; transfer: NonNullable<ReturnType<typeof parseTransferEvent>> } =>
@@ -521,6 +541,7 @@ async function nextDue(cycle: Cycle): Promise<number | null> {
   if (row?.next !== null && row?.next !== undefined) candidates.push(row.next);
   if ((row?.ops ?? 0) > 0) candidates.push(cycle.now + (cycle.mode === "offline" ? 250 : 3_000));
   if (cycle.soon) candidates.push(cycle.now + 1_000);
+  else if (cycle.failed) candidates.push(cycle.now + STEP_RETRY_MS);
   return candidates.length === 0 ? null : Math.min(...candidates);
 }
 
@@ -536,17 +557,24 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     fetch: deps.fetch,
     processed: {},
     soon: false,
+    failed: false,
     restoring: false,
   };
   // Each step on its own: one that fails drops what it had not committed and
   // the cycle goes on, so a stuck movement never stops webhooks or deposits.
   const errors: string[] = [];
   const step = async (name: string, run: () => Promise<void>) => {
+    const soonBefore = cycle.soon;
     try {
       await run();
     } catch (error) {
       cycle.writes.discard();
-      cycle.soon = true;
+      // Retry later, not at once: a failure that does not go away by itself
+      // (an RPC refusing the same request) would otherwise run the clock
+      // every second and spend the daily D1 and Workers quotas. Earlier
+      // steps that asked for a quick cycle keep it.
+      cycle.soon = soonBefore;
+      cycle.failed = true;
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
       console.error("[clock] step failed", name, error);
     }

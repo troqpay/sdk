@@ -44,7 +44,8 @@ export function registerInternal(app: Hono<AppEnv>): void {
    * A movement still on its way to the chain after 10 minutes, a simulated
    * payment due 10 minutes ago, or a webhook due 15 minutes ago means the
    * clock is stuck. Also 503 when new accounts are refused (the sign-up cap
-   * is reached) or the issuer runs low on XLM for new wallets. Says which
+   * is reached), the issuer runs low on XLM for new wallets, or outside
+   * payments have not been read for 10 minutes (testnet). Says which
    * part, never what or whose.
    */
   app.get("/health", async (c) => {
@@ -57,6 +58,7 @@ export function registerInternal(app: Hono<AppEnv>): void {
          (SELECT MIN(next_attempt_at) FROM deliveries WHERE status = 'pending') AS webhooks`,
     );
     const issuerXlm = await c.get("db").first<{ value: string }>("SELECT value FROM clock_state WHERE key = ?", ISSUER_XLM_KEY);
+    const incomingAt = await c.get("db").first<{ value: string }>("SELECT value FROM clock_state WHERE key = 'events_checked_at'");
     const capacity = await signupCapacity(c.get("db"), c.env, now);
     const state = (since: number | null | undefined, limitMs: number) =>
       since !== null && since !== undefined && since < now - limitMs ? "stalled" : "ok";
@@ -64,6 +66,9 @@ export function registerInternal(app: Hono<AppEnv>): void {
       chain: state(row?.chain, 10 * 60_000),
       clock: state(row?.due, 10 * 60_000),
       webhooks: state(row?.webhooks, 15 * 60_000),
+      // Testnet reads outside payments once a minute; 10 minutes without a
+      // read means that step keeps failing.
+      incoming: stellarMode(c.env) === "testnet" ? state(incomingAt ? Number(incomingAt.value) : null, 10 * 60_000) : "ok",
       signups: capacity.open ? "ok" : "limited",
       funding: issuerXlm && BigInt(issuerXlm.value) < ISSUER_XLM_LOW_STROOPS ? "low" : "ok",
     };

@@ -44,6 +44,8 @@ export class FakeTestnet {
    */
   faults: Fault[] = [];
   ledger = 4_000;
+  /** The oldest ledger the RPC still keeps events for (about 7 days on testnet). */
+  oldestLedger = 1;
   private queue: Transaction[] = [];
   private results = new Map<string, "SUCCESS" | "FAILED">();
   private hidden = new Set<string>();
@@ -107,6 +109,9 @@ export class FakeTestnet {
         const pagination = (params.pagination ?? {}) as { cursor?: string };
         const from = pagination.cursor ? Number(pagination.cursor.split("-")[0]) : Number(params.startLedger);
         if (!(from <= this.ledger)) return { error: { code: -32600, message: "the start is after the latest ledger" } };
+        if (from < this.oldestLedger) {
+          return { error: { code: -32600, message: `startLedger must be within the ledger range: ${this.oldestLedger} - ${this.ledger}` } };
+        }
         return { result: { events: [], cursor: `${this.ledger}-0`, latestLedger: this.ledger } };
       }
       default:

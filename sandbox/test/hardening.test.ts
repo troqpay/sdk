@@ -19,7 +19,7 @@ import { pricePayout } from "../src/domain/pricing";
 import { deliverDue, isPublicWebhookUrl } from "../src/domain/webhooks";
 import type { Env } from "../src/env";
 import { consumeWindow, rateLimit } from "../src/http";
-import { runTick } from "../src/jobs";
+import { runTick, STEP_RETRY_MS } from "../src/jobs";
 import { Db, Writes } from "../src/lib/db";
 import { restoreAmounts } from "../src/restore";
 import { deleteIdleAccounts, IDLE_ACCOUNT_MS } from "../src/retention";
@@ -163,6 +163,31 @@ describe("the chain queue", () => {
   });
 });
 
+describe("the clock after a failure", () => {
+  it("starts again from the latest ledgers when the events cursor is older than the RPC history", async () => {
+    const chain = new FakeTestnet(issuer.publicKey(), asset);
+    chain.fund(issuer.publicKey());
+    chain.oldestLedger = 3_000;
+    // A cursor saved more than 7 days ago, as on the sandbox on 18/12.
+    await env.DB.prepare("INSERT INTO clock_state (key, value) VALUES ('events_cursor', '100-0')").run();
+    const first = await runTick(testnet(), now, { fetch: chain.fetch });
+    expect(first.errors).toEqual([]);
+    expect(await value("SELECT value FROM clock_state WHERE key = 'events_cursor'")).toBeUndefined();
+    const second = await runTick(testnet(), now + 1_000, { fetch: chain.fetch });
+    expect(second.errors).toEqual([]);
+    expect(await value<string>("SELECT value FROM clock_state WHERE key = 'events_cursor'")).toMatch(/^\d+-0$/u);
+  });
+
+  it("waits before running a failing step again instead of cycling every second", async () => {
+    const unreachable = (async () => {
+      throw new Error("RPC unreachable");
+    }) as typeof fetch;
+    const result = await runTick(testnet(), now, { fetch: unreachable });
+    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.next).toBe(now + STEP_RETRY_MS);
+  });
+});
+
 describe("/health", () => {
   async function health() {
     const response = await SELF.fetch("https://sandbox.troqpay.com/health");
@@ -170,7 +195,7 @@ describe("/health", () => {
   }
 
   it("answers 200 while work moves and 503 when a movement waits more than 10 minutes", async () => {
-    const ok = { chain: "ok", clock: "ok", webhooks: "ok", signups: "ok", funding: "ok" };
+    const ok = { chain: "ok", clock: "ok", webhooks: "ok", incoming: "ok", signups: "ok", funding: "ok" };
     expect(await health()).toEqual({ status: 200, body: { status: "ok", checks: ok } });
     await env.DB.prepare(
       `INSERT INTO chain_ops (id, kind, wallet_address, amount, role, status, created_at)
