@@ -8,7 +8,7 @@ import { serializeAccount, serializeDeposit, serializePayout, type DepositRow, t
 import { priceDeposit, type DepositRail } from "../domain/pricing";
 import { scenarioFor } from "../domain/special";
 import { simulationDelayMs } from "../env";
-import { auth, checkRate, idempotent, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
+import { auth, idempotent, rateLimit, readBody, SIGNUP_IP_RATE, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
 import { ApiError, business, conflict, invalidField, notFound } from "../lib/errors";
 import { format, formatUsdc } from "../lib/money";
@@ -30,7 +30,7 @@ function flowOf(c: Ctx): Flow {
 export function registerSandbox(app: Hono<AppEnv>): void {
   app.post("/v1/sandbox/accounts", async (c) => {
     // A classroom or an office shares one IP address, so the limit is per minute and generous.
-    checkRate(`ip:${c.req.header("cf-connecting-ip") ?? "local"}`, 60, 60_000, c.get("now"));
+    await rateLimit(c.env.SIGNUP_IP_LIMITER, `ip:${c.req.header("cf-connecting-ip") ?? "local"}`, SIGNUP_IP_RATE, c.get("now"));
     const body = await readBody(
       c,
       z.object({

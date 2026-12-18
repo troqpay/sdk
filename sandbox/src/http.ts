@@ -72,7 +72,7 @@ async function readRawBody(c: Ctx): Promise<string> {
   return raw;
 }
 
-/** Approximate per-key and per-IP counters, per isolate (like the Workers rate limiter). */
+/** Per-instance counters: the fallback when a Cloudflare rate limiter is not bound (local runs). */
 const windows = new Map<string, { start: number; count: number }>();
 
 export function checkRate(key: string, limit: number, windowMs: number, now: number): void {
@@ -86,6 +86,58 @@ export function checkRate(key: string, limit: number, windowMs: number, now: num
   if (current.count > limit) {
     throw rateLimited(Math.max(1, Math.ceil((current.start + windowMs - now) / 1000)));
   }
+}
+
+/** A rule of a Cloudflare rate limiter: the same numbers as its binding in wrangler.jsonc. */
+export interface RateRule {
+  limit: number;
+  periodSeconds: 10 | 60;
+}
+
+/** Per API key: 100 requests in 10 seconds (`API_KEY_LIMITER`). */
+export const API_KEY_RATE: RateRule = { limit: 100, periodSeconds: 10 };
+/** Per IP address, for new accounts: 60 a minute (`SIGNUP_IP_LIMITER`). */
+export const SIGNUP_IP_RATE: RateRule = { limit: 60, periodSeconds: 60 };
+
+/**
+ * Counts one request for `key`. With the Cloudflare binding, the count is
+ * shared by every instance in a Cloudflare location; without it (local runs),
+ * each instance counts on its own.
+ */
+export async function rateLimit(limiter: RateLimit | undefined, key: string, rule: RateRule, now: number): Promise<void> {
+  if (!limiter) {
+    checkRate(key, rule.limit, rule.periodSeconds * 1000, now);
+    return;
+  }
+  const { success } = await limiter.limit({ key });
+  if (!success) throw rateLimited(rule.periodSeconds);
+}
+
+/**
+ * A fixed window kept in D1, exact across every instance: for actions that
+ * are rare and costly, such as resending events. The window starts on the
+ * hour (or on the multiple of `windowMs`). A refused call reads and does not
+ * write.
+ */
+export async function consumeWindow(db: Db, key: string, limit: number, windowMs: number, now: number): Promise<void> {
+  const start = Math.floor(now / windowMs) * windowMs;
+  const refuse = () => rateLimited(Math.max(1, Math.ceil((start + windowMs - now) / 1000)));
+  const current = await db.first<{ count: number }>(
+    "SELECT count FROM rate_windows WHERE key = ? AND window_start = ?",
+    key,
+    start,
+  );
+  if (current && current.count >= limit) throw refuse();
+  const counted = await db.first<{ count: number }>(
+    `INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN rate_windows.window_start = excluded.window_start THEN rate_windows.count + 1 ELSE 1 END,
+       window_start = excluded.window_start
+     RETURNING count`,
+    key,
+    start,
+  );
+  if (counted && counted.count > limit) throw refuse();
 }
 
 const KEY_PATTERN = /^tpk_test_[A-Za-z0-9]{40}$/u;
@@ -103,13 +155,13 @@ export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
     }
     if (!KEY_PATTERN.test(token)) throw unauthorized("invalid_api_key", "The API key is not valid.");
     const db = c.get("db");
-    const row = await db.first<AccountRow & { scopes: string; revoked_at: number | null }>(
-      `SELECT a.*, k.scopes, k.revoked_at FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.secret_hash = ?`,
+    const row = await db.first<AccountRow & { key_id: string; scopes: string; revoked_at: number | null }>(
+      `SELECT a.*, k.id AS key_id, k.scopes, k.revoked_at FROM api_keys k JOIN accounts a ON a.id = k.account_id WHERE k.secret_hash = ?`,
       await sha256Hex(token),
     );
     if (!row || row.revoked_at !== null) throw unauthorized("invalid_api_key", "The API key is not valid.");
     const scopes = JSON.parse(row.scopes) as string[];
-    checkRate(`key:${token.slice(-12)}`, 100, 10_000, c.get("now"));
+    await rateLimit(c.env.API_KEY_LIMITER, `key:${row.key_id}`, API_KEY_RATE, c.get("now"));
     if (!scopes.includes(scope)) {
       throw forbidden("missing_scope", `This API key does not have the ${scope} scope.`);
     }

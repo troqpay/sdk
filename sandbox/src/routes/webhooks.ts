@@ -11,7 +11,7 @@ import {
 } from "../domain/model";
 import { addDelivery, EVENT_TYPES, isPublicWebhookUrl, MAX_WEBHOOK_ENDPOINTS, RESENDS_PER_HOUR } from "../domain/webhooks";
 import { stellarMode } from "../env";
-import { auth, checkRate, idempotent, parseQuery, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
+import { auth, consumeWindow, idempotent, parseQuery, readBody, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
 import { conflict, invalidField, notFound } from "../lib/errors";
 import { page, pageFilters, pageQuery } from "../lib/pagination";
@@ -221,7 +221,7 @@ export function registerWebhooks(app: Hono<AppEnv>): void {
     const body = await readBody(c, z.object({ endpointId: z.string().min(1).optional() }), { optional: true });
     const db = c.get("db");
     const account = c.get("account");
-    checkRate(`resend:${account.id}`, RESENDS_PER_HOUR, 3_600_000, c.get("now"));
+    await consumeWindow(db, `resend:${account.id}`, RESENDS_PER_HOUR, 3_600_000, c.get("now"));
     const event = await db.first<EventRow>("SELECT * FROM events WHERE id = ? AND account_id = ?", c.req.param("eventId"), account.id);
     if (!event) throw notFound("event");
     const endpoints = await db.all<WebhookEndpointRow>(

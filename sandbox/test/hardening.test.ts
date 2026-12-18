@@ -4,7 +4,8 @@
  * of the clock cycle running, /health reports a stuck clock, and webhooks
  * reach only public addresses, with the same limits as production. Sign-ups
  * have a cap across servers, bodies a size limit, and the issuer keeps XLM
- * for its own fees (security assessment of 18/12/2026).
+ * for its own fees (security assessment of 18/12/2026). Request limits are
+ * shared through Cloudflare's rate limiters, and resends through D1.
  */
 import { Keypair } from "@stellar/stellar-base";
 import { env, SELF } from "cloudflare:test";
@@ -16,15 +17,17 @@ import { createSandboxAccount } from "../src/domain/accounts";
 import { pricePayout } from "../src/domain/pricing";
 import { deliverDue, isPublicWebhookUrl } from "../src/domain/webhooks";
 import type { Env } from "../src/env";
+import { consumeWindow, rateLimit } from "../src/http";
 import { runTick } from "../src/jobs";
 import { Db, Writes } from "../src/lib/db";
 import { FakeTestnet } from "./fake-testnet";
-import { newAccount, op } from "./helpers";
+import { call, newAccount, op } from "./helpers";
 
 const issuer = Keypair.random();
 const asset = testUsdc(issuer.publicKey());
 const TABLES = ["accounts", "wallets", "api_keys", "quotes", "deposits", "recipients", "payouts", "transactions",
-  "webhook_endpoints", "events", "deliveries", "idempotency", "chain_ops", "clock_state", "testnet_restores", "wallet_restores"];
+  "webhook_endpoints", "events", "deliveries", "idempotency", "chain_ops", "clock_state", "testnet_restores", "wallet_restores",
+  "rate_windows"];
 
 function testnet(): Env {
   return {
@@ -320,5 +323,68 @@ describe("webhook addresses", () => {
     const refused = await op("createWebhookEndpoint", "/webhook-endpoints", { key, body });
     expect(refused.status).toBe(409);
     expect((refused.json.error as { code: string }).code).toBe("limit_reached");
+  });
+});
+
+describe("rate limits", () => {
+  const HOUR = 3_600_000;
+
+  it("counts API keys and sign-ups in Cloudflare's rate limiters", () => {
+    const bound = env as unknown as Env;
+    expect(bound.API_KEY_LIMITER).toBeDefined();
+    expect(bound.SIGNUP_IP_LIMITER).toBeDefined();
+  });
+
+  it("refuses the 61st account from one address in a minute, and not the next address", async () => {
+    const signUp = (ip: string) =>
+      op("createSandboxAccount", "/sandbox/accounts", {
+        body: { email: `${crypto.randomUUID()}@example.com`, type: "business" },
+        headers: { "cf-connecting-ip": ip },
+      });
+    for (let index = 0; index < 60; index += 1) expect((await signUp("192.0.2.61")).status).toBe(201);
+    const refused = await signUp("192.0.2.61");
+    expect(refused.status).toBe(429);
+    expect((refused.json.error as { code: string }).code).toBe("rate_limited");
+    expect(refused.headers.get("retry-after")).toBe("60");
+    expect((await signUp("192.0.2.62")).status).toBe(201);
+  });
+
+  it("answers 429 with the limiter's period when it refuses, and counts alone without a limiter", async () => {
+    const refusing = { limit: async () => ({ success: false }) } as unknown as RateLimit;
+    await expect(rateLimit(refusing, "key:x", { limit: 100, periodSeconds: 10 }, now)).rejects.toMatchObject({
+      status: 429,
+      extra: { retryAfterSeconds: 10 },
+    });
+    const key = `ip:${crypto.randomUUID()}`;
+    await rateLimit(undefined, key, { limit: 1, periodSeconds: 60 }, now);
+    await expect(rateLimit(undefined, key, { limit: 1, periodSeconds: 60 }, now)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it("allows 300 resends per account in each hour, the same count on every server", async () => {
+    const db = new Db(env.DB);
+    const hour = Math.floor(now / HOUR) * HOUR;
+    const at = hour + 30 * 60_000;
+    for (let index = 0; index < 300; index += 1) await consumeWindow(db, "resend:acct_a", 300, HOUR, at);
+    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(300);
+    await expect(consumeWindow(db, "resend:acct_a", 300, HOUR, at)).rejects.toMatchObject({
+      status: 429,
+      extra: { retryAfterSeconds: 1800 },
+    });
+    // A refused call does not write.
+    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(300);
+    // Another account has its own count; the next hour starts again at one.
+    await consumeWindow(db, "resend:acct_b", 300, HOUR, at);
+    await consumeWindow(db, "resend:acct_a", 300, HOUR, hour + HOUR);
+    expect(await value<number>("SELECT count AS value FROM rate_windows WHERE key = 'resend:acct_a'")).toBe(1);
+  });
+
+  it("refuses a resend when the account's hour is full", async () => {
+    const { id, key } = await newAccount();
+    const hour = Math.floor(Date.now() / HOUR) * HOUR;
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 300)").bind(`resend:${id}`, hour).run();
+    const refused = await call("POST", "/events/evt_missing/resend", { key });
+    expect(refused.status).toBe(429);
+    expect((refused.body as { error: { code: string } }).error.code).toBe("rate_limited");
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
   });
 });
