@@ -17,12 +17,8 @@ export interface Env {
   WALLET_BATCH_SIZE?: string;
   /** Ready wallets the clock keeps for new accounts. */
   POOL_TARGET?: string;
-  /**
-   * Cloudflare rate limiters, counted per Cloudflare location: per API key and,
-   * for new accounts, per IP address. Each instance also counts on its own.
-   */
+  /** Cloudflare rate limiter per API key, best effort; each instance also counts. */
   API_KEY_LIMITER?: RateLimit;
-  SIGNUP_IP_LIMITER?: RateLimit;
   /** New sandbox accounts across all servers, per hour and per day. */
   SIGNUPS_PER_HOUR?: string;
   SIGNUPS_PER_DAY?: string;

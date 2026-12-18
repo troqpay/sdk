@@ -328,25 +328,48 @@ describe("webhook addresses", () => {
 
 describe("rate limits", () => {
   const HOUR = 3_600_000;
+  /** Waits out the end of a fixed window, so a test does not straddle two. */
+  const awayFromEdge = async (windowMs: number) => {
+    if (Date.now() % windowMs > windowMs - 2_500) await new Promise((resolve) => setTimeout(resolve, 3_000));
+  };
 
-  it("counts API keys and sign-ups in Cloudflare's rate limiters", () => {
-    const bound = env as unknown as Env;
+  it("counts API keys in Cloudflare's rate limiter, and sign-ups only in D1", () => {
+    const bound = env as unknown as Record<string, unknown>;
     expect(bound.API_KEY_LIMITER).toBeDefined();
-    expect(bound.SIGNUP_IP_LIMITER).toBeDefined();
+    expect(bound.SIGNUP_IP_LIMITER).toBeUndefined();
   });
 
-  it("refuses the 61st account from one address in a minute, and not the next address", async () => {
+  it("refuses an account past 60 a minute from one address, on every server, keeping only a hash of it", async () => {
     const signUp = (ip: string) =>
       op("createSandboxAccount", "/sandbox/accounts", {
         body: { email: `${crypto.randomUUID()}@example.com`, type: "business" },
         headers: { "cf-connecting-ip": ip },
       });
-    for (let index = 0; index < 60; index += 1) expect((await signUp("192.0.2.61")).status).toBe(201);
+    await awayFromEdge(60_000);
+    expect((await signUp("192.0.2.61")).status).toBe(201);
+    const row = await env.DB.prepare("SELECT key, window_start AS start FROM rate_windows WHERE key LIKE 'signups:%'").first<{ key: string; start: number }>();
+    expect(row!.key).not.toContain("192.0.2.61");
+    // 59 more from the same address on other servers.
+    await env.DB.prepare("UPDATE rate_windows SET count = 60 WHERE key = ?").bind(row!.key).run();
     const refused = await signUp("192.0.2.61");
     expect(refused.status).toBe(429);
     expect((refused.json.error as { code: string }).code).toBe("rate_limited");
-    expect(refused.headers.get("retry-after")).toBe("60");
+    const retryAfter = Number(refused.headers.get("retry-after"));
+    expect(retryAfter).toBeGreaterThan(0);
+    expect(retryAfter).toBeLessThanOrEqual(60);
     expect((await signUp("192.0.2.62")).status).toBe(201);
+  });
+
+  it("refuses a write past 100 in 10 seconds on one key, on every server, and still answers reads", async () => {
+    const { id, key } = await newAccount();
+    const keyId = await value<string>("SELECT id AS value FROM api_keys WHERE account_id = ?", id);
+    await awayFromEdge(10_000);
+    const start = Math.floor(Date.now() / 10_000) * 10_000;
+    await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 100)").bind(`writes:${keyId}`, start).run();
+    const refused = await call("POST", "/events/evt_missing/resend", { key });
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeLessThanOrEqual(10);
+    expect((await op("getAccount", "/account", { key })).status).toBe(200);
   });
 
   it("answers 429 with the limiter's period when it refuses, and counts in the instance even when it allows", async () => {
@@ -355,10 +378,10 @@ describe("rate limits", () => {
       status: 429,
       extra: { retryAfterSeconds: 10 },
     });
-    // A binding that never refuses (as seen live on 18/12) still meets the per-instance count.
+    // A binding that never refuses still meets the per-instance count.
     const allowing = { limit: async () => ({ success: true }) } as unknown as RateLimit;
     for (const limiter of [allowing, undefined]) {
-      const key = `ip:${crypto.randomUUID()}`;
+      const key = `key:${crypto.randomUUID()}`;
       await rateLimit(limiter, key, { limit: 1, periodSeconds: 60 }, now);
       await expect(rateLimit(limiter, key, { limit: 1, periodSeconds: 60 }, now)).rejects.toMatchObject({ status: 429 });
     }
@@ -384,11 +407,22 @@ describe("rate limits", () => {
 
   it("refuses a resend when the account's hour is full", async () => {
     const { id, key } = await newAccount();
+    await awayFromEdge(HOUR);
     const hour = Math.floor(Date.now() / HOUR) * HOUR;
     await env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 300)").bind(`resend:${id}`, hour).run();
     const refused = await call("POST", "/events/evt_missing/resend", { key });
     expect(refused.status).toBe(429);
     expect((refused.body as { error: { code: string } }).error.code).toBe("rate_limited");
     expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+  });
+
+  it("prunes windows older than a day, once an hour", async () => {
+    const hour = Math.floor(now / HOUR) * HOUR;
+    const insert = env.DB.prepare("INSERT INTO rate_windows (key, window_start, count) VALUES (?, ?, 1)");
+    await env.DB.batch([insert.bind("resend:old", hour - 2 * 24 * HOUR), insert.bind("resend:recent", hour - HOUR)]);
+    await runTick(env as unknown as Env, hour + 30 * 60_000);
+    expect(await value<number>("SELECT COUNT(*) AS value FROM rate_windows")).toBe(2);
+    await runTick(env as unknown as Env, hour + 5_000);
+    expect(await value<string>("SELECT group_concat(key) AS value FROM rate_windows")).toBe("resend:recent");
   });
 });

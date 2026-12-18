@@ -8,11 +8,11 @@ import { serializeAccount, serializeDeposit, serializePayout, type DepositRow, t
 import { priceDeposit, type DepositRail } from "../domain/pricing";
 import { scenarioFor } from "../domain/special";
 import { simulationDelayMs } from "../env";
-import { auth, idempotent, rateLimit, readBody, SIGNUP_IP_RATE, wakeClock, type AppEnv, type Ctx } from "../http";
+import { auth, consumeWindow, idempotent, readBody, SIGNUPS_PER_IP_PER_MINUTE, wakeClock, type AppEnv, type Ctx } from "../http";
 import { Writes } from "../lib/db";
 import { ApiError, business, conflict, invalidField, notFound } from "../lib/errors";
 import { format, formatUsdc } from "../lib/money";
-import { newId } from "../lib/util";
+import { newId, sha256Hex } from "../lib/util";
 
 /** Which rail each currency arrives by on the receiving details. */
 const INCOMING: Record<string, readonly DepositRail[]> = {
@@ -30,7 +30,9 @@ function flowOf(c: Ctx): Flow {
 export function registerSandbox(app: Hono<AppEnv>): void {
   app.post("/v1/sandbox/accounts", async (c) => {
     // A classroom or an office shares one IP address, so the limit is per minute and generous.
-    await rateLimit(c.env.SIGNUP_IP_LIMITER, `ip:${c.req.header("cf-connecting-ip") ?? "local"}`, SIGNUP_IP_RATE, c.get("now"));
+    // Counted in D1, exact on every instance; the address is kept only as a hash.
+    const address = await sha256Hex(c.req.header("cf-connecting-ip") ?? "local");
+    await consumeWindow(c.get("db"), `signups:${address.slice(0, 32)}`, SIGNUPS_PER_IP_PER_MINUTE, 60_000, c.get("now"));
     const body = await readBody(
       c,
       z.object({

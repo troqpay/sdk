@@ -96,15 +96,23 @@ export interface RateRule {
 
 /** Per API key: 100 requests in 10 seconds (`API_KEY_LIMITER`). */
 export const API_KEY_RATE: RateRule = { limit: 100, periodSeconds: 10 };
-/** Per IP address, for new accounts: 60 a minute (`SIGNUP_IP_LIMITER`). */
-export const SIGNUP_IP_RATE: RateRule = { limit: 60, periodSeconds: 60 };
+/**
+ * Exact limits, counted in D1 (`consumeWindow`): new accounts per IP address
+ * and requests that write, per API key. They cost one D1 write per allowed
+ * call, so they cover only what costs the sandbox.
+ */
+export const SIGNUPS_PER_IP_PER_MINUTE = 60;
+export const WRITES_PER_KEY_PER_10_SECONDS = 100;
+/** Windows older than this are pruned by the clock. */
+export const RATE_WINDOW_RETENTION_MS = 24 * 3_600_000;
 
 /**
  * Counts one request for `key`, first in this instance and then in the
  * Cloudflare binding, which shares the count across a Cloudflare location.
- * The binding is best effort: in a live test on 18/12/2026 it let 600
- * requests in 20 seconds through on one key, so the per-instance count stays
- * as the floor.
+ * Both are best effort. Live on 18/12/2026, 30 requests a second on one key
+ * spread over many instances and passed both; a binding set to 5 in 10
+ * seconds refused 1 call in 30 at four times that rate. Limits that must hold
+ * use `consumeWindow`.
  */
 export async function rateLimit(limiter: RateLimit | undefined, key: string, rule: RateRule, now: number): Promise<void> {
   checkRate(key, rule.limit, rule.periodSeconds * 1000, now);
@@ -162,6 +170,9 @@ export function auth(scope: Scope): MiddlewareHandler<AppEnv> {
     if (!row || row.revoked_at !== null) throw unauthorized("invalid_api_key", "The API key is not valid.");
     const scopes = JSON.parse(row.scopes) as string[];
     await rateLimit(c.env.API_KEY_LIMITER, `key:${row.key_id}`, API_KEY_RATE, c.get("now"));
+    if (c.req.method !== "GET" && c.req.method !== "HEAD") {
+      await consumeWindow(db, `writes:${row.key_id}`, WRITES_PER_KEY_PER_10_SECONDS, 10_000, c.get("now"));
+    }
     if (!scopes.includes(scope)) {
       throw forbidden("missing_scope", `This API key does not have the ${scope} scope.`);
     }

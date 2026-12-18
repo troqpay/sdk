@@ -42,6 +42,7 @@ import {
 import { addTransaction } from "./domain/ledger";
 import { deliverDue, type EndpointCache } from "./domain/webhooks";
 import { Db, Writes } from "./lib/db";
+import { RATE_WINDOW_RETENTION_MS } from "./http";
 import { formatUsdc } from "./lib/money";
 import { decryptSecret, encryptSecret, newId, parseJson, sha256Hex } from "./lib/util";
 import { activeRestore, advanceRestore, startRestore } from "./restore";
@@ -558,6 +559,12 @@ export async function runTick(env: Env, now: number, deps: TickDeps = { fetch: (
     if (!cycle.restoring) await step("wallets", () => fillWalletPool(cycle));
   }
   await step("settlements", () => applySettlements(cycle));
+  // Once an hour: rate windows no request will look at again.
+  if (now % 3_600_000 < 60_000) {
+    await step("limits", async () => {
+      await db.run("DELETE FROM rate_windows WHERE window_start < ?", now - RATE_WINDOW_RETENTION_MS);
+    });
+  }
   await step("webhooks", async () => {
     if (!hasBudget(cycle)) return;
     const delivered = await deliverDue(db, cycle.writes, {
